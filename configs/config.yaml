@@ -13,7 +13,7 @@ chunking:
   min_chunk_words: 40
 
   # Semantic chunking controls
-  semantic_threshold: 0.78      # lower = bigger chunks, higher = smaller chunks
+  semantic_threshold: 0.72      # lower = bigger chunks, higher = smaller chunks
   lookback_window: 3            # number of previous units used as context
 
 embeddings:
