@@ -5,21 +5,25 @@
 main.py
 Phase 1 - Retrieval-first RAG (CLI)
 
-Capabilities:
-- --hello               : sanity check config + PDF path
-- --extract             : extract PDF text page-by-page
-- --chunk               : run semantic chunking + previews
-- --debug-boundaries    : explain WHY chunk boundaries happened
-- --question            : rank ALL chunks against a question
-- --top-k               : display-only (0 = show all)
-- --show-full           : print full text for result N (0 = off)
-- --find                : search for evidence substring in pages/base_units/chunks (debug tool)
+Key rule:
+- Retrieval ranks ALL chunks always.
+- top_k affects DISPLAY and EVAL SAVING only.
+
+Modes:
+- --hello
+- --extract
+- --chunk (+ --debug-boundaries)
+- --find
+- --question (single question ranking)
+- --eval (batch questions -> outputs/eval_results.json with FULL top-k chunks)
 """
 
 from __future__ import annotations
 
 import argparse
+import json
 from pathlib import Path
+from typing import Any, Dict, List
 
 from src.config import load_config
 from src.pdf_loader import load_pdf_pages
@@ -59,11 +63,52 @@ def build_arg_parser() -> argparse.ArgumentParser:
     parser.add_argument("--top-k", type=int, default=5)
     parser.add_argument("--show-full", type=int, default=0, help="Show full text for result N (0 = off)")
 
-    # Step 5.3 evidence finder
+    # Step 5 evidence finder
     parser.add_argument("--find", type=str, default="", help="Search substring in pages/base_units/chunks")
     parser.add_argument("--find-limit", type=int, default=20, help="Max matches to print")
 
+    # Step 6 evaluation (batch)
+    parser.add_argument("--eval", action="store_true", help="Run batch retrieval and save top-k FULL chunks")
+    parser.add_argument("--questions", type=str, default="tests/questions.json", help="Path to questions.json")
+    parser.add_argument("--save", type=str, default="outputs/eval_results.json", help="Where to save eval JSON")
+
     return parser
+
+
+def _load_questions_simple(path: str) -> List[str]:
+    """
+    Accepts:
+    [
+      {"question": "..."},
+      {"question": "..."}
+    ]
+    Or:
+    ["...", "..."]   (we also allow this)
+    """
+    p = Path(path)
+    if not p.exists():
+        raise FileNotFoundError(f"Questions file not found: {path}")
+
+    data = json.loads(p.read_text(encoding="utf-8"))
+
+    questions: List[str] = []
+    if isinstance(data, list):
+        for i, item in enumerate(data, start=1):
+            if isinstance(item, str):
+                questions.append(item.strip())
+            elif isinstance(item, dict) and "question" in item:
+                questions.append(str(item["question"]).strip())
+            else:
+                raise ValueError(
+                    f"Invalid questions.json item at index {i-1}. Must be a string or an object with 'question'."
+                )
+    else:
+        raise ValueError("questions.json must be a JSON array (list).")
+
+    questions = [q for q in questions if q]
+    if not questions:
+        raise ValueError("questions.json contains no valid questions.")
+    return questions
 
 
 def main() -> None:
@@ -98,7 +143,7 @@ def main() -> None:
         return
 
     # -------------------------
-    # Load PDF once (used by chunking & ranking)
+    # Load PDF once (used by chunking & ranking & eval)
     # -------------------------
     pages = load_pdf_pages(cfg.pdf_path)
     page_pairs = [(p.page_number, p.text) for p in pages]
@@ -122,7 +167,7 @@ def main() -> None:
     )
 
     # -------------------------
-    # Step 5.3: Find evidence inside pipeline
+    # Step 5: Find evidence inside pipeline
     # -------------------------
     if args.find.strip():
         needle = args.find.strip().lower()
@@ -130,7 +175,6 @@ def main() -> None:
 
         print(f"\n🔎 Searching for: '{needle}' (limit {limit})")
 
-        # 1) Search extracted pages
         page_hits = 0
         for p in pages:
             if needle in p.text.lower():
@@ -141,7 +185,6 @@ def main() -> None:
                 if page_hits >= limit:
                     break
 
-        # 2) Search base units (sentences)
         unit_hits = 0
         for u in base_units:
             if needle in u.text.lower():
@@ -150,7 +193,6 @@ def main() -> None:
                 if unit_hits >= limit:
                     break
 
-        # 3) Search chunks
         chunk_hits = 0
         for c in chunks:
             if needle in c.text.lower():
@@ -166,7 +208,7 @@ def main() -> None:
         return
 
     # -------------------------
-    # If user asked to chunk, print chunk info and exit
+    # Step 3 output
     # -------------------------
     if args.chunk:
         print("✅ Semantic chunking complete")
@@ -191,7 +233,92 @@ def main() -> None:
         return
 
     # -------------------------
-    # Ranking (core retrieval + hybrid rerank bonus)
+    # Step 6: Evaluation mode (batch -> save FULL top-k)
+    # -------------------------
+    if args.eval:
+        questions = _load_questions_simple(args.questions)
+        save_path = Path(args.save)
+        save_path.parent.mkdir(parents=True, exist_ok=True)
+
+        top_k = args.top_k if args.top_k and args.top_k > 0 else 10
+
+        print(f"🧪 Running batch retrieval: {args.questions}")
+        print(f"Questions: {len(questions)}")
+        print(f"Saving FULL top-{top_k} chunks to: {save_path}")
+
+        all_results: List[Dict[str, Any]] = []
+
+        for idx, q in enumerate(questions, start=1):
+            ranked = rank_chunks(
+                question=q,
+                chunks=chunks,
+                model_name=e_cfg["model_name"],
+                metric=r_cfg["similarity_metric"],
+                normalize_embeddings=e_cfg["normalize_embeddings"],
+                batch_size=e_cfg["batch_size"],
+                device=e_cfg["device"],
+                normalize_to_percent=r_cfg["normalize_to_percent"],
+            )
+
+            top_list = ranked[:top_k]
+
+            print(f"\n[{idx}/{len(questions)}] Q: {q}")
+            if top_list:
+                top1 = top_list[0]
+                print(f"Top-1: {top1.score_percent:.0f}% — (page {top1.chunk.page_number}) [{top1.chunk.chunk_id}]")
+            else:
+                print("Top-1: (no chunks)")
+
+            # Save FULL text for each of top-k
+            saved_top_k: List[Dict[str, Any]] = []
+            for r_i, rc in enumerate(top_list, start=1):
+                saved_top_k.append(
+                    {
+                        "rank": r_i,
+                        "score_percent": rc.score_percent,
+                        "page": rc.chunk.page_number,
+                        "chunk_id": rc.chunk.chunk_id,
+                        "text": rc.chunk.text,  # FULL TEXT
+                    }
+                )
+
+            all_results.append(
+                {
+                    "question": q,
+                    "chunks_ranked_total": len(ranked),
+                    "top_k": top_k,
+                    "top_results": saved_top_k,
+                }
+            )
+
+        output = {
+            "config": {
+                "pdf_path": cfg.pdf_path,
+                "embedding_model": e_cfg["model_name"],
+                "chunking": {
+                    "threshold": ch_cfg["semantic_threshold"],
+                    "chunk_size_words": ch_cfg["chunk_size_words"],
+                    "min_chunk_words": ch_cfg["min_chunk_words"],
+                    "lookback_window": ch_cfg["lookback_window"],
+                },
+                "retrieval": {
+                    "metric": r_cfg["similarity_metric"],
+                    "normalize_embeddings": e_cfg["normalize_embeddings"],
+                    "normalize_to_percent": r_cfg["normalize_to_percent"],
+                },
+            },
+            "results": all_results,
+        }
+
+        save_path.write_text(json.dumps(output, ensure_ascii=False, indent=2), encoding="utf-8")
+
+        print("\n==============================")
+        print(f"✅ Batch retrieval done. Saved: {save_path}")
+        print("==============================")
+        return
+
+    # -------------------------
+    # Step 4: single question ranking
     # -------------------------
     if args.question.strip():
         ranked = rank_chunks(
@@ -208,7 +335,6 @@ def main() -> None:
         print(f"\nQuestion: {args.question.strip()}")
         print(f"Chunks ranked: {len(ranked)}")
 
-        # Display only
         top_k = args.top_k
         display = ranked if top_k == 0 else ranked[: max(0, top_k)]
 
@@ -233,7 +359,8 @@ def main() -> None:
     print("  python -m src.main --extract --show-pages 3")
     print("  python -m src.main --chunk --show-chunks 3")
     print('  python -m src.main --find "February 1991" --find-limit 10')
-    print('  python -m src.main --question "What is Python?" --top-k 5 --show-full 1')
+    print('  python -m src.main --eval --questions tests/questions.json --top-k 10 --save outputs/eval_results.json')
+    print('  python -m src.main --question "What is Python?" --top-k 10 --show-full 1')
 
 
 if __name__ == "__main__":
