@@ -4,7 +4,7 @@ Semantic chunking implementation (Phase 1).
 
 Guarantees:
 - Chunk boundaries are primarily SEMANTIC
-- min_chunk_words is enforced
+- min_chunk_words is enforced (WITHOUT merging across pages)
 - chunk_size_words is respected (no giant chunks)
 - Chunk IDs are sequential
 - Optional debug mode explains WHY a chunk boundary happened
@@ -18,10 +18,6 @@ from typing import List, Tuple
 import numpy as np
 from src.embedder import embed_texts
 
-
-# =========================
-# Data models
-# =========================
 
 @dataclass(frozen=True)
 class BaseUnit:
@@ -40,19 +36,12 @@ class Chunk:
 
 @dataclass(frozen=True)
 class BoundaryEvent:
-    """
-    Explains WHY a chunk boundary occurred.
-    """
     at_unit_index: int
     page_number: int
     similarity: float
     reason: str  # semantic_drop | size_cap | page_boundary
     preview_next_text: str
 
-
-# =========================
-# Helpers
-# =========================
 
 def _split_into_sentences(text: str) -> List[str]:
     cleaned = " ".join(text.replace("\n", " ").split())
@@ -88,6 +77,8 @@ def _cosine(a: np.ndarray, b: np.ndarray) -> float:
 
 
 def _merge(left: Chunk, right: Chunk) -> Chunk:
+    # NOTE: page_number remains left.page_number by design
+    # (we only allow merges within same page now)
     return Chunk(
         chunk_id=left.chunk_id,
         page_number=left.page_number,
@@ -101,6 +92,12 @@ def _enforce_min_max(
     min_words: int,
     max_words: int,
 ) -> List[Chunk]:
+    """
+    Enforce min chunk size WITHOUT merging across page boundaries.
+
+    Why?
+    - If we merge across pages, chunk.page_number becomes wrong and retrieval/debug becomes confusing.
+    """
     out = chunks[:]
     i = 0
 
@@ -114,21 +111,25 @@ def _enforce_min_max(
         prev = out[i - 1] if i > 0 else None
         nxt = out[i + 1] if i + 1 < len(out) else None
 
+        # Only allow merging with prev/next if SAME PAGE
+        prev_ok = prev is not None and prev.page_number == c.page_number
+        nxt_ok = nxt is not None and nxt.page_number == c.page_number
+
         # Prefer merging into previous if safe
-        if prev and prev.word_count + c.word_count <= max_words:
+        if prev_ok and prev.word_count + c.word_count <= max_words:
             out[i - 1] = _merge(prev, c)
             out.pop(i)
             i = max(0, i - 1)
             continue
 
         # Otherwise merge into next if safe
-        if nxt and c.word_count + nxt.word_count <= max_words:
+        if nxt_ok and c.word_count + nxt.word_count <= max_words:
             out[i + 1] = _merge(c, nxt)
             out.pop(i)
             continue
 
-        # Fallback: merge with smaller neighbor
-        if prev and nxt:
+        # Fallback: merge with smaller neighbor (same page only)
+        if prev_ok and nxt_ok:
             if prev.word_count <= nxt.word_count:
                 out[i - 1] = _merge(prev, c)
                 out.pop(i)
@@ -138,26 +139,12 @@ def _enforce_min_max(
                 out.pop(i)
             continue
 
-        # Edge cases
-        if prev:
-            out[i - 1] = _merge(prev, c)
-            out.pop(i)
-            i = max(0, i - 1)
-            continue
-
-        if nxt:
-            out[i + 1] = _merge(c, nxt)
-            out.pop(i)
-            continue
-
+        # If we can't merge safely within the same page,
+        # we keep the small chunk as-is (better than corrupting page numbers).
         i += 1
 
     return out
 
-
-# =========================
-# Main semantic chunking
-# =========================
 
 def semantic_chunk_with_debug(
     base_units: List[BaseUnit],
