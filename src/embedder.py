@@ -1,48 +1,43 @@
-"""
-embedder.py
-Wraps sentence-transformers model for embedding text lists.
-
-Important rules:
-- If normalize=True, embeddings are L2-normalized.
-- When normalized: dot == cosine.
-"""
+# ======================
+# FILE: src/embedder.py
+# ======================
 
 from __future__ import annotations
 
-from functools import lru_cache
+from dataclasses import dataclass
 from typing import List
 
 import numpy as np
 from sentence_transformers import SentenceTransformer
 
 
-@lru_cache(maxsize=4)
-def _get_model(model_name: str, device: str = "cpu") -> SentenceTransformer:
-    """
-    Cache the model so we don't reload it repeatedly.
-    """
-    return SentenceTransformer(model_name, device=device)
+def l2_normalize(x: np.ndarray) -> np.ndarray:
+    denom = np.linalg.norm(x, axis=1, keepdims=True) + 1e-12
+    return x / denom
 
 
-def embed_texts(
-    texts: List[str],
-    model_name: str,
-    normalize: bool = True,
-    batch_size: int = 32,
-    device: str = "cpu",
-) -> np.ndarray:
-    """
-    Returns embeddings as a numpy array: shape (N, D)
-    """
-    model = _get_model(model_name, device=device)
+@dataclass
+class Embedder:
+    model_name: str
+    device: str = "cpu"
+    batch_size: int = 32
+    normalize: bool = True
 
-    embs = model.encode(
-        texts,
-        batch_size=batch_size,
-        show_progress_bar=False,
-        convert_to_numpy=True,
-        normalize_embeddings=normalize,  # sentence-transformers can do L2 normalize internally
-    )
+    def _model(self) -> SentenceTransformer:
+        return SentenceTransformer(self.model_name, device=self.device)
 
-    # Ensure dtype float32 (efficient)
-    return np.asarray(embs, dtype=np.float32)
+    def embed_texts(self, texts: List[str]) -> np.ndarray:
+        model = self._model()
+        emb = model.encode(texts, batch_size=self.batch_size, convert_to_numpy=True)
+        emb = np.asarray(emb, dtype=np.float32)
+        if self.normalize:
+            emb = l2_normalize(emb)
+        return emb
+
+    def embed_query(self, question: str) -> np.ndarray:
+        model = self._model()
+        emb = model.encode([question], batch_size=1, convert_to_numpy=True)
+        emb = np.asarray(emb, dtype=np.float32)
+        if self.normalize:
+            emb = l2_normalize(emb)
+        return emb[0]

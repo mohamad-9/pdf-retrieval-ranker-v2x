@@ -1,14 +1,6 @@
-"""
-chunker.py
-Semantic chunking implementation (Phase 1).
-
-Guarantees:
-- Chunk boundaries are primarily SEMANTIC
-- min_chunk_words is enforced (WITHOUT merging across pages)
-- chunk_size_words is respected (no giant chunks)
-- Chunk IDs are sequential
-- Optional debug mode explains WHY a chunk boundary happened
-"""
+# =======================
+# FILE: src/chunker.py
+# =======================
 
 from __future__ import annotations
 
@@ -16,224 +8,181 @@ from dataclasses import dataclass
 from typing import List, Tuple
 
 import numpy as np
-from src.embedder import embed_texts
+from sentence_transformers import SentenceTransformer
+
+from src.pdf_loader import PageText
 
 
-@dataclass(frozen=True)
-class BaseUnit:
-    page_number: int
-    text: str
-    word_count: int
-
-
-@dataclass(frozen=True)
+@dataclass
 class Chunk:
+    """
+    Final chunk unit used by retrieval.
+
+    page_number: internal PDF page index (1-based)
+    printed_page: page_number + offset (may be negative for front matter/TOC)
+    """
     chunk_id: str
-    page_number: int
     text: str
+    page_number: int
+    printed_page: int
     word_count: int
 
 
-@dataclass(frozen=True)
-class BoundaryEvent:
-    at_unit_index: int
-    page_number: int
-    similarity: float
-    reason: str  # semantic_drop | size_cap | page_boundary
-    preview_next_text: str
+def _word_count(text: str) -> int:
+    return len([w for w in text.split() if w.strip()])
 
 
 def _split_into_sentences(text: str) -> List[str]:
-    cleaned = " ".join(text.replace("\n", " ").split())
-    sentences, buf = [], []
-
-    for ch in cleaned:
+    """
+    Very simple sentence splitter (beginner-friendly).
+    Not perfect, but good enough for our first semantic chunker.
+    """
+    text = text.replace("\n", " ").strip()
+    if not text:
+        return []
+    # naive split on period + other endings
+    parts = []
+    buf = []
+    for ch in text:
         buf.append(ch)
-        if ch in [".", "?", "!"]:
+        if ch in ".!?":
             s = "".join(buf).strip()
             if s:
-                sentences.append(s)
+                parts.append(s)
             buf = []
-
     tail = "".join(buf).strip()
     if tail:
-        sentences.append(tail)
-
-    return [s for s in sentences if s.strip()]
-
-
-def build_base_units(pages: List[Tuple[int, str]]) -> List[BaseUnit]:
-    units: List[BaseUnit] = []
-    for page_number, text in pages:
-        for s in _split_into_sentences(text):
-            wc = len(s.split())
-            if wc >= 3:
-                units.append(BaseUnit(page_number, s, wc))
-    return units
+        parts.append(tail)
+    return parts
 
 
-def _cosine(a: np.ndarray, b: np.ndarray) -> float:
-    return float(np.dot(a, b))
+def _l2_normalize(x: np.ndarray) -> np.ndarray:
+    denom = np.linalg.norm(x, axis=1, keepdims=True) + 1e-12
+    return x / denom
 
 
-def _merge(left: Chunk, right: Chunk) -> Chunk:
-    # NOTE: page_number remains left.page_number by design
-    # (we only allow merges within same page now)
-    return Chunk(
-        chunk_id=left.chunk_id,
-        page_number=left.page_number,
-        text=(left.text + " " + right.text).strip(),
-        word_count=left.word_count + right.word_count,
-    )
-
-
-def _enforce_min_max(
-    chunks: List[Chunk],
-    min_words: int,
-    max_words: int,
-) -> List[Chunk]:
-    """
-    Enforce min chunk size WITHOUT merging across page boundaries.
-
-    Why?
-    - If we merge across pages, chunk.page_number becomes wrong and retrieval/debug becomes confusing.
-    """
-    out = chunks[:]
-    i = 0
-
-    while i < len(out):
-        c = out[i]
-
-        if c.word_count >= min_words:
-            i += 1
-            continue
-
-        prev = out[i - 1] if i > 0 else None
-        nxt = out[i + 1] if i + 1 < len(out) else None
-
-        # Only allow merging with prev/next if SAME PAGE
-        prev_ok = prev is not None and prev.page_number == c.page_number
-        nxt_ok = nxt is not None and nxt.page_number == c.page_number
-
-        # Prefer merging into previous if safe
-        if prev_ok and prev.word_count + c.word_count <= max_words:
-            out[i - 1] = _merge(prev, c)
-            out.pop(i)
-            i = max(0, i - 1)
-            continue
-
-        # Otherwise merge into next if safe
-        if nxt_ok and c.word_count + nxt.word_count <= max_words:
-            out[i + 1] = _merge(c, nxt)
-            out.pop(i)
-            continue
-
-        # Fallback: merge with smaller neighbor (same page only)
-        if prev_ok and nxt_ok:
-            if prev.word_count <= nxt.word_count:
-                out[i - 1] = _merge(prev, c)
-                out.pop(i)
-                i = max(0, i - 1)
-            else:
-                out[i + 1] = _merge(c, nxt)
-                out.pop(i)
-            continue
-
-        # If we can't merge safely within the same page,
-        # we keep the small chunk as-is (better than corrupting page numbers).
-        i += 1
-
-    return out
-
-
-def semantic_chunk_with_debug(
-    base_units: List[BaseUnit],
-    model_name: str,
+def semantic_chunk(
+    pages: List[PageText],
     threshold: float,
+    lookback_window: int,
     chunk_size_words: int,
     min_chunk_words: int,
-    lookback_window: int = 3,
-    normalize_embeddings: bool = True,
-) -> tuple[List[Chunk], List[BoundaryEvent]]:
+    model_name: str = "all-MiniLM-L6-v2",
+    device: str = "cpu",
+) -> List[Chunk]:
+    """
+    Semantic chunking (simple + deterministic):
 
-    texts = [u.text for u in base_units]
-    embs = embed_texts(texts, model_name=model_name, normalize=normalize_embeddings)
+    1) Create small base units (sentences) in order
+    2) Embed each sentence
+    3) Walk through sentences and merge while similarity stays high
+    4) Start new chunk when:
+       - semantic similarity drops below threshold, OR
+       - chunk size would exceed chunk_size_words
+    5) Enforce min_chunk_words by merging small tail chunks backwards
 
-    chunks: List[Chunk] = []
-    events: List[BoundaryEvent] = []
+    Returns a list of Chunk objects.
+    """
 
-    current_texts, current_wc = [], 0
-    current_page = base_units[0].page_number
-    chunk_idx = 0
+    # 1) Build base units with page mapping
+    units: List[Tuple[str, int, int]] = []  # (sentence, pdf_page, printed_page)
+    for p in pages:
+        sentences = _split_into_sentences(p.text)
+        for s in sentences:
+            if s.strip():
+                units.append((s.strip(), p.page_number, p.printed_page))
 
-    def flush(reason: str | None = None, i: int | None = None, sim: float = 1.0):
-        nonlocal chunk_idx, current_texts, current_wc
-        if not current_texts:
-            return
-        chunk_idx += 1
-        chunks.append(
-            Chunk(
-                chunk_id=f"chunk-{chunk_idx:04d}",
-                page_number=current_page,
-                text=" ".join(current_texts),
-                word_count=current_wc,
-            )
-        )
-        if reason and i is not None:
-            events.append(
-                BoundaryEvent(
-                    at_unit_index=i,
-                    page_number=base_units[i].page_number,
-                    similarity=sim,
-                    reason=reason,
-                    preview_next_text=base_units[i].text[:120],
-                )
-            )
-        current_texts, current_wc = [], 0
+    if not units:
+        return []
 
-    # start
-    current_texts.append(base_units[0].text)
-    current_wc += base_units[0].word_count
+    # 2) Embed base units (sentences)
+    model = SentenceTransformer(model_name, device=device)
+    unit_texts = [u[0] for u in units]
+    emb = model.encode(unit_texts, batch_size=64, convert_to_numpy=True)
+    emb = np.asarray(emb, dtype=np.float32)
+    emb = _l2_normalize(emb)
 
-    for i in range(1, len(base_units)):
-        u = base_units[i]
-
-        if u.page_number != current_page:
-            flush("page_boundary", i)
-            current_page = u.page_number
-
-        if current_wc >= chunk_size_words:
-            flush("size_cap", i)
-
+    # Helper: context embedding = mean of last N embeddings (normalized)
+    def context_vec(i: int) -> np.ndarray:
         start = max(0, i - lookback_window)
-        context = embs[start:i].mean(axis=0)
-        if normalize_embeddings:
-            context /= np.linalg.norm(context) or 1.0
+        v = emb[start:i].mean(axis=0, keepdims=True)
+        v = _l2_normalize(v)
+        return v[0]
 
-        sim = _cosine(context, embs[i])
+    # 3) Walk and build chunks
+    chunks_text: List[str] = []
+    chunks_meta: List[Tuple[int, int]] = []  # (pdf_page, printed_page)
+
+    current_sents: List[str] = [units[0][0]]
+    current_pdf_page = units[0][1]
+    current_printed_page = units[0][2]
+
+    for i in range(1, len(units)):
+        sent, pdf_page, printed_page = units[i]
+
+        current_text = " ".join(current_sents)
+        curr_wc = _word_count(current_text)
+        next_wc = _word_count(sent)
+
+        # If adding would exceed size, we cut
+        if curr_wc + next_wc > chunk_size_words:
+            chunks_text.append(current_text)
+            chunks_meta.append((current_pdf_page, current_printed_page))
+            current_sents = [sent]
+            current_pdf_page = pdf_page
+            current_printed_page = printed_page
+            continue
+
+        # Semantic continuity: compare sentence to context of previous sentences
+        ctx = context_vec(i)
+        sim = float(np.dot(ctx, emb[i]))  # cosine (normalized vectors)
+
         if sim < threshold:
-            flush("semantic_drop", i, sim)
+            # new chunk boundary
+            chunks_text.append(current_text)
+            chunks_meta.append((current_pdf_page, current_printed_page))
+            current_sents = [sent]
+            current_pdf_page = pdf_page
+            current_printed_page = printed_page
+        else:
+            current_sents.append(sent)
 
-        if not current_texts:
-            current_page = u.page_number
+    # flush last
+    last_text = " ".join(current_sents).strip()
+    if last_text:
+        chunks_text.append(last_text)
+        chunks_meta.append((current_pdf_page, current_printed_page))
 
-        current_texts.append(u.text)
-        current_wc += u.word_count
+    # 4) Enforce min_chunk_words by merging small chunks backwards
+    merged_text: List[str] = []
+    merged_meta: List[Tuple[int, int]] = []
 
-    flush()
+    for idx, text in enumerate(chunks_text):
+        if not merged_text:
+            merged_text.append(text)
+            merged_meta.append(chunks_meta[idx])
+            continue
 
-    fixed = _enforce_min_max(chunks, min_chunk_words, chunk_size_words)
+        if _word_count(text) < min_chunk_words:
+            # merge into previous
+            merged_text[-1] = (merged_text[-1] + " " + text).strip()
+            # keep previous meta (start page)
+        else:
+            merged_text.append(text)
+            merged_meta.append(chunks_meta[idx])
 
-    # Renumber IDs
-    final: List[Chunk] = []
-    for i, c in enumerate(fixed, 1):
-        final.append(
+    # 5) Build Chunk objects with IDs
+    out: List[Chunk] = []
+    for i, text in enumerate(merged_text, start=1):
+        pdf_page, printed_page = merged_meta[i - 1]
+        out.append(
             Chunk(
                 chunk_id=f"chunk-{i:04d}",
-                page_number=c.page_number,
-                text=c.text,
-                word_count=c.word_count,
+                text=text.strip(),
+                page_number=int(pdf_page),
+                printed_page=int(printed_page),
+                word_count=_word_count(text),
             )
         )
 
-    return final, events
+    return out

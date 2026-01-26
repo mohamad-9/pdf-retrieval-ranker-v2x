@@ -1,11 +1,6 @@
-"""
-config.py
-Loads YAML config + .env variables.
-
-Phase 1:
-- We only need YAML config for retrieval settings.
-- .env exists for future DB / HF tokens (not used yet).
-"""
+# ====================
+# FILE: src/config.py
+# ====================
 
 from __future__ import annotations
 
@@ -14,36 +9,66 @@ from pathlib import Path
 from typing import Any, Dict
 
 import yaml
-from dotenv import load_dotenv
 
 
-DEFAULT_CONFIG_PATH = "configs/config.yaml"
+@dataclass
+class Settings:
+    # data
+    pdf_path: str = "data/latest.pdf"
+    page_number_offset: int = 0
+
+    # embeddings
+    embedding_model: str = "all-MiniLM-L6-v2"
+    normalize_embeddings: bool = True
+    batch_size: int = 32
+    device: str = "cpu"
+
+    # retrieval
+    metric: str = "cosine"
+    normalize_to_percent: bool = True
+
+    # hybrid
+    hybrid_enabled: bool = False
+    lexical_weight: float = 0.12
+    code_query_extra_weight: float = 0.10
+
+    # chunking
+    threshold: float = 0.72
+    chunk_size_words: int = 300
+    min_chunk_words: int = 40
+    lookback_window: int = 3
 
 
-@dataclass(frozen=True)
-class AppConfig:
-    """Simple strongly-typed wrapper around our YAML dict."""
-    raw: Dict[str, Any]
-
-    @property
-    def pdf_path(self) -> str:
-        return self.raw["data"]["pdf_path"]
-
-
-def load_config(config_path: str = DEFAULT_CONFIG_PATH) -> AppConfig:
-    """
-    Load .env first (for future use), then load YAML config.
-    """
-    load_dotenv()  # reads .env if present (LOCAL ONLY)
+def load_settings(config_path: str = "configs/config.yaml") -> Settings:
     path = Path(config_path)
-
     if not path.exists():
-        raise FileNotFoundError(f"Config file not found: {config_path}")
+        return Settings()
 
-    with path.open("r", encoding="utf-8") as f:
-        data = yaml.safe_load(f)
+    raw: Dict[str, Any] = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
 
-    if not isinstance(data, dict):
-        raise ValueError("config.yaml must load into a dictionary (mapping).")
+    data = raw.get("data", {}) or {}
+    emb = raw.get("embeddings", {}) or {}
+    chunk = raw.get("chunking", {}) or {}
+    ret = raw.get("retrieval", {}) or {}
 
-    return AppConfig(raw=data)
+    return Settings(
+        pdf_path=data.get("pdf_path", "data/latest.pdf"),
+        page_number_offset=int(data.get("page_number_offset", 0)),
+
+        embedding_model=emb.get("model_name", "all-MiniLM-L6-v2"),
+        normalize_embeddings=bool(emb.get("normalize_embeddings", True)),
+        batch_size=int(emb.get("batch_size", 32)),
+        device=str(emb.get("device", "cpu")),
+
+        threshold=float(chunk.get("semantic_threshold", chunk.get("threshold", 0.72))),
+        chunk_size_words=int(chunk.get("chunk_size_words", 300)),
+        min_chunk_words=int(chunk.get("min_chunk_words", 40)),
+        lookback_window=int(chunk.get("lookback_window", 3)),
+
+        metric=str(ret.get("similarity_metric", ret.get("metric", "cosine"))),
+        normalize_to_percent=bool(ret.get("normalize_to_percent", True)),
+
+        hybrid_enabled=bool(ret.get("hybrid_enabled", False)),
+        lexical_weight=float(ret.get("lexical_weight", 0.12)),
+        code_query_extra_weight=float(ret.get("code_query_extra_weight", 0.10)),
+    )
