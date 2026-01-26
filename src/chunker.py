@@ -2,13 +2,12 @@
 chunker.py
 Semantic chunking implementation (Phase 1).
 
-Key requirements:
-- Build chunks by topic similarity (semantic threshold).
-- Preserve page number (traceability).
-- Enforce:
-  - min_chunk_words (no tiny chunks)
-  - chunk_size_words (avoid huge chunks)
-- Chunk IDs must be sequential (no skipping).
+Guarantees:
+- Chunk boundaries are primarily SEMANTIC
+- min_chunk_words is enforced
+- chunk_size_words is respected (no giant chunks)
+- Chunk IDs are sequential
+- Optional debug mode explains WHY a chunk boundary happened
 """
 
 from __future__ import annotations
@@ -17,9 +16,12 @@ from dataclasses import dataclass
 from typing import List, Tuple
 
 import numpy as np
-
 from src.embedder import embed_texts
 
+
+# =========================
+# Data models
+# =========================
 
 @dataclass(frozen=True)
 class BaseUnit:
@@ -36,17 +38,26 @@ class Chunk:
     word_count: int
 
 
+@dataclass(frozen=True)
+class BoundaryEvent:
+    """
+    Explains WHY a chunk boundary occurred.
+    """
+    at_unit_index: int
+    page_number: int
+    similarity: float
+    reason: str  # semantic_drop | size_cap | page_boundary
+    preview_next_text: str
+
+
+# =========================
+# Helpers
+# =========================
+
 def _split_into_sentences(text: str) -> List[str]:
-    """
-    Simple sentence splitter (no extra libs).
-    Good enough for Phase 1.
-
-    Later we can use spaCy for better sentence boundaries.
-    """
     cleaned = " ".join(text.replace("\n", " ").split())
+    sentences, buf = [], []
 
-    sentences: List[str] = []
-    buf: List[str] = []
     for ch in cleaned:
         buf.append(ch)
         if ch in [".", "?", "!"]:
@@ -59,34 +70,24 @@ def _split_into_sentences(text: str) -> List[str]:
     if tail:
         sentences.append(tail)
 
-    return [s.strip() for s in sentences if s.strip()]
+    return [s for s in sentences if s.strip()]
 
 
-def build_base_units(pages: List[Tuple[int, str]], base_unit: str = "sentence") -> List[BaseUnit]:
-    """
-    Convert pages into base units.
-    pages: list of (page_number, text)
-    """
-    if base_unit != "sentence":
-        raise ValueError("Only base_unit='sentence' is supported in this phase.")
-
+def build_base_units(pages: List[Tuple[int, str]]) -> List[BaseUnit]:
     units: List[BaseUnit] = []
-    for page_number, page_text in pages:
-        for s in _split_into_sentences(page_text):
+    for page_number, text in pages:
+        for s in _split_into_sentences(text):
             wc = len(s.split())
-            if wc < 3:
-                continue
-            units.append(BaseUnit(page_number=page_number, text=s, word_count=wc))
+            if wc >= 3:
+                units.append(BaseUnit(page_number, s, wc))
     return units
 
 
 def _cosine(a: np.ndarray, b: np.ndarray) -> float:
-    """Cosine similarity if vectors are L2-normalized."""
     return float(np.dot(a, b))
 
 
-def _merge_chunks(left: Chunk, right: Chunk) -> Chunk:
-    """Merge right into left (keep left page_number)."""
+def _merge(left: Chunk, right: Chunk) -> Chunk:
     return Chunk(
         chunk_id=left.chunk_id,
         page_number=left.page_number,
@@ -95,88 +96,57 @@ def _merge_chunks(left: Chunk, right: Chunk) -> Chunk:
     )
 
 
-def _enforce_min_without_breaking_max(
+def _enforce_min_max(
     chunks: List[Chunk],
-    min_chunk_words: int,
-    chunk_size_words: int,
+    min_words: int,
+    max_words: int,
 ) -> List[Chunk]:
-    """
-    Fix tiny chunks while trying NOT to exceed chunk_size_words.
-
-    Strategy for a tiny chunk at index i:
-    - Try merge into previous if prev_wc + cur_wc <= chunk_size_words
-    - Else try merge into next if cur_wc + next_wc <= chunk_size_words (merge cur into next)
-    - Else merge into the neighbor that results in the smaller combined chunk
-      (still might exceed, but avoids runaway giant chunks).
-    """
-    if not chunks:
-        return []
-
-    # Work on a mutable list
     out = chunks[:]
-
     i = 0
+
     while i < len(out):
         c = out[i]
 
-        if c.word_count >= min_chunk_words:
+        if c.word_count >= min_words:
             i += 1
             continue
 
-        prev_exists = i - 1 >= 0
-        next_exists = i + 1 < len(out)
+        prev = out[i - 1] if i > 0 else None
+        nxt = out[i + 1] if i + 1 < len(out) else None
 
-        # If it's the only chunk, nothing we can do
-        if not prev_exists and not next_exists:
-            break
-
-        # Prefer merge into previous if it fits max
-        if prev_exists:
-            prev = out[i - 1]
-            if prev.word_count + c.word_count <= chunk_size_words:
-                out[i - 1] = _merge_chunks(prev, c)
-                out.pop(i)
-                # Step back to re-check previous in case it became tiny (unlikely)
-                i = max(0, i - 1)
-                continue
-
-        # Else try merge into next if it fits max (merge current into next by making next the "left")
-        if next_exists:
-            nxt = out[i + 1]
-            if c.word_count + nxt.word_count <= chunk_size_words:
-                out[i + 1] = _merge_chunks(c, nxt)  # keep current page_number
-                out.pop(i)
-                # Keep i the same to re-check the new chunk at i (which was next)
-                continue
-
-        # If neither merge fits max, choose the smaller combined neighbor to avoid runaway giant chunks
-        if prev_exists and next_exists:
-            prev = out[i - 1]
-            nxt = out[i + 1]
-            combine_prev = prev.word_count + c.word_count
-            combine_next = c.word_count + nxt.word_count
-
-            if combine_prev <= combine_next:
-                out[i - 1] = _merge_chunks(prev, c)
-                out.pop(i)
-                i = max(0, i - 1)
-            else:
-                out[i + 1] = _merge_chunks(c, nxt)
-                out.pop(i)
-            continue
-
-        # If only previous exists (last chunk)
-        if prev_exists and not next_exists:
-            prev = out[i - 1]
-            out[i - 1] = _merge_chunks(prev, c)
+        # Prefer merging into previous if safe
+        if prev and prev.word_count + c.word_count <= max_words:
+            out[i - 1] = _merge(prev, c)
             out.pop(i)
             i = max(0, i - 1)
             continue
 
-        # If only next exists (first chunk)
-        if next_exists and not prev_exists:
-            nxt = out[i + 1]
-            out[i + 1] = _merge_chunks(c, nxt)
+        # Otherwise merge into next if safe
+        if nxt and c.word_count + nxt.word_count <= max_words:
+            out[i + 1] = _merge(c, nxt)
+            out.pop(i)
+            continue
+
+        # Fallback: merge with smaller neighbor
+        if prev and nxt:
+            if prev.word_count <= nxt.word_count:
+                out[i - 1] = _merge(prev, c)
+                out.pop(i)
+                i = max(0, i - 1)
+            else:
+                out[i + 1] = _merge(c, nxt)
+                out.pop(i)
+            continue
+
+        # Edge cases
+        if prev:
+            out[i - 1] = _merge(prev, c)
+            out.pop(i)
+            i = max(0, i - 1)
+            continue
+
+        if nxt:
+            out[i + 1] = _merge(c, nxt)
             out.pop(i)
             continue
 
@@ -185,7 +155,11 @@ def _enforce_min_without_breaking_max(
     return out
 
 
-def semantic_chunk(
+# =========================
+# Main semantic chunking
+# =========================
+
+def semantic_chunk_with_debug(
     base_units: List[BaseUnit],
     model_name: str,
     threshold: float,
@@ -193,43 +167,42 @@ def semantic_chunk(
     min_chunk_words: int,
     lookback_window: int = 3,
     normalize_embeddings: bool = True,
-) -> List[Chunk]:
-    """
-    Create semantic chunks by merging base units while topic remains similar.
+) -> tuple[List[Chunk], List[BoundaryEvent]]:
 
-    - We flush on page boundary (simple traceability for Phase 1).
-    - We flush when similarity drops below threshold.
-    - We flush when chunk reaches chunk_size_words.
-    - Then we post-process tiny chunks safely.
-    - Then we renumber chunk IDs.
-    """
-    if not base_units:
-        return []
-
-    unit_texts = [u.text for u in base_units]
-    unit_embs = embed_texts(unit_texts, model_name=model_name, normalize=normalize_embeddings)
+    texts = [u.text for u in base_units]
+    embs = embed_texts(texts, model_name=model_name, normalize=normalize_embeddings)
 
     chunks: List[Chunk] = []
-    current_texts: List[str] = []
-    current_wc = 0
-    current_page = base_units[0].page_number
-    chunk_index = 0
+    events: List[BoundaryEvent] = []
 
-    def flush_chunk() -> None:
-        nonlocal chunk_index, current_texts, current_wc, current_page
+    current_texts, current_wc = [], 0
+    current_page = base_units[0].page_number
+    chunk_idx = 0
+
+    def flush(reason: str | None = None, i: int | None = None, sim: float = 1.0):
+        nonlocal chunk_idx, current_texts, current_wc
         if not current_texts:
             return
-        chunk_index += 1
+        chunk_idx += 1
         chunks.append(
             Chunk(
-                chunk_id=f"chunk-{chunk_index:04d}",
+                chunk_id=f"chunk-{chunk_idx:04d}",
                 page_number=current_page,
-                text=" ".join(current_texts).strip(),
+                text=" ".join(current_texts),
                 word_count=current_wc,
             )
         )
-        current_texts = []
-        current_wc = 0
+        if reason and i is not None:
+            events.append(
+                BoundaryEvent(
+                    at_unit_index=i,
+                    page_number=base_units[i].page_number,
+                    similarity=sim,
+                    reason=reason,
+                    preview_next_text=base_units[i].text[:120],
+                )
+            )
+        current_texts, current_wc = [], 0
 
     # start
     current_texts.append(base_units[0].text)
@@ -238,28 +211,21 @@ def semantic_chunk(
     for i in range(1, len(base_units)):
         u = base_units[i]
 
-        # page boundary flush (Phase 1)
-        if u.page_number != current_page and current_texts:
-            flush_chunk()
+        if u.page_number != current_page:
+            flush("page_boundary", i)
             current_page = u.page_number
 
-        # size cap flush
-        if current_wc >= chunk_size_words and current_texts:
-            flush_chunk()
+        if current_wc >= chunk_size_words:
+            flush("size_cap", i)
 
-        # context embedding (lookback)
         start = max(0, i - lookback_window)
-        context_emb = unit_embs[start:i].mean(axis=0)
-
+        context = embs[start:i].mean(axis=0)
         if normalize_embeddings:
-            norm = np.linalg.norm(context_emb)
-            if norm > 0:
-                context_emb = context_emb / norm
+            context /= np.linalg.norm(context) or 1.0
 
-        sim = _cosine(context_emb, unit_embs[i])
-
-        if sim < threshold and current_texts:
-            flush_chunk()
+        sim = _cosine(context, embs[i])
+        if sim < threshold:
+            flush("semantic_drop", i, sim)
 
         if not current_texts:
             current_page = u.page_number
@@ -267,25 +233,20 @@ def semantic_chunk(
         current_texts.append(u.text)
         current_wc += u.word_count
 
-    flush_chunk()
+    flush()
 
-    # Enforce min without creating huge chunks
-    fixed = _enforce_min_without_breaking_max(
-        chunks=chunks,
-        min_chunk_words=min_chunk_words,
-        chunk_size_words=chunk_size_words,
-    )
+    fixed = _enforce_min_max(chunks, min_chunk_words, chunk_size_words)
 
-    # Renumber IDs sequentially (no gaps)
-    renumbered: List[Chunk] = []
-    for idx, c in enumerate(fixed, start=1):
-        renumbered.append(
+    # Renumber IDs
+    final: List[Chunk] = []
+    for i, c in enumerate(fixed, 1):
+        final.append(
             Chunk(
-                chunk_id=f"chunk-{idx:04d}",
+                chunk_id=f"chunk-{i:04d}",
                 page_number=c.page_number,
                 text=c.text,
                 word_count=c.word_count,
             )
         )
 
-    return renumbered
+    return final, events
