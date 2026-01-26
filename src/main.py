@@ -1,14 +1,3 @@
-"""
-main.py
-Phase 1 - Step 2:
-- Add PDF extraction CLI to confirm we can read and extract text correctly.
-
-Next steps will add:
-- semantic chunking
-- embeddings
-- ranking
-"""
-
 from __future__ import annotations
 
 import argparse
@@ -16,18 +5,20 @@ from pathlib import Path
 
 from src.config import load_config
 from src.pdf_loader import load_pdf_pages
+from src.chunker import build_base_units, semantic_chunk
 
 
 def build_arg_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(description="pdf-retrieval-ranker-v2x (Retrieval-first)")
     p.add_argument("--config", type=str, default="configs/config.yaml", help="Path to config YAML")
 
-    # Step 1
-    p.add_argument("--hello", action="store_true", help="Run a hello test and exit")
-
-    # Step 2
+    p.add_argument("--hello", action="store_true", help="Run hello test and exit")
     p.add_argument("--extract", action="store_true", help="Extract text from PDF and print a summary")
-    p.add_argument("--show-pages", type=int, default=3, help="How many extracted pages to preview (default: 3)")
+    p.add_argument("--show-pages", type=int, default=3, help="How many extracted pages to preview")
+
+    # Step 3
+    p.add_argument("--chunk", action="store_true", help="Run semantic chunking and print summary")
+    p.add_argument("--show-chunks", type=int, default=3, help="How many chunks to preview")
     return p
 
 
@@ -51,7 +42,6 @@ def main() -> None:
         print(f"PDF: {cfg.pdf_path}")
         print(f"Extracted pages (non-empty): {len(pages)}")
 
-        # Preview first N pages
         preview_n = max(0, args.show_pages)
         for i, pt in enumerate(pages[:preview_n], start=1):
             snippet = pt.text[:300].replace("\n", " ")
@@ -59,11 +49,47 @@ def main() -> None:
             print(f"(page {pt.page_number}) {snippet}...")
         return
 
-    # Default message for now
+    if args.chunk:
+        # Load pages and prepare (page_number, text)
+        pages = load_pdf_pages(cfg.pdf_path)
+        page_pairs = [(p.page_number, p.text) for p in pages]
+
+        # Build base units (sentences)
+        base_units = build_base_units(page_pairs, base_unit=cfg.raw["chunking"]["base_unit"])
+
+        # Semantic chunking
+        ch_cfg = cfg.raw["chunking"]
+        e_cfg = cfg.raw["embeddings"]
+
+        chunks = semantic_chunk(
+            base_units=base_units,
+            model_name=e_cfg["model_name"],
+            threshold=ch_cfg["semantic_threshold"],
+            chunk_size_words=ch_cfg["chunk_size_words"],
+            min_chunk_words=ch_cfg["min_chunk_words"],
+            lookback_window=ch_cfg["lookback_window"],
+            normalize_embeddings=e_cfg["normalize_embeddings"],
+        )
+
+        print("✅ Semantic chunking complete")
+        print(f"Base units: {len(base_units)}")
+        print(f"Chunks: {len(chunks)}")
+        print(f"Threshold: {ch_cfg['semantic_threshold']}, lookback_window: {ch_cfg['lookback_window']}")
+        print(f"Chunk size words: {ch_cfg['chunk_size_words']}, min_chunk_words: {ch_cfg['min_chunk_words']}")
+
+        preview_n = max(0, args.show_chunks)
+        for i, c in enumerate(chunks[:preview_n], start=1):
+            snippet = c.text[:300].replace("\n", " ")
+            print(f"\n--- Chunk Preview {i} ---")
+            print(f"{c.chunk_id} (page {c.page_number}, words {c.word_count})")
+            print(f"{snippet}...")
+        return
+
     print("Phase 1 in progress.")
     print("Try:")
     print("  python -m src.main --hello")
     print("  python -m src.main --extract --show-pages 3")
+    print("  python -m src.main --chunk --show-chunks 3")
 
 
 if __name__ == "__main__":
