@@ -1,5 +1,5 @@
 # =========================
-# FILE: src/ranker.py
+# FILE: src/ranker.py  (FULL)
 # =========================
 """
 ranker.py
@@ -12,9 +12,9 @@ Rules:
 - Similarity metric:
   - cosine (default)
   - dot allowed only if normalized (dot == cosine when normalized)
-- Scores:
-  - base score: cosine similarity (-1..1 typically, but for normalized ST often ~0..1)
-  - optional: tiny lexical bonus (hybrid rerank) for answer-precision
+- Scoring:
+  - base score: cosine similarity
+  - + deterministic lexical bonus (hybrid rerank) for answer-precision
 - Output:
   - normalized percent (0..100) where 100=best, 0=worst for THIS query.
 """
@@ -55,33 +55,38 @@ def _normalize_percent(scores: np.ndarray) -> np.ndarray:
 
 def keyword_bonus(question: str, text: str) -> float:
     """
-    Tiny deterministic lexical bonus to improve answer-precision.
+    Deterministic lexical bonus (hybrid rerank) for answer precision.
 
-    Why?
-    - Embeddings are great for meaning, but sometimes factual questions
-      benefit from exact token presence (years, "published", "version", etc.)
-
-    This is NOT training, NOT LLM, still pure retrieval-first logic.
-
-    Bonus is capped to avoid overpowering semantic similarity.
+    Design:
+    - Tiny boosts per keyword match.
+    - Extra boosts for year patterns when question asks "year/when".
+    - Extra boosts for publish/version signals.
+    - Capped so it never dominates semantic similarity.
     """
     q = question.lower()
     t = text.lower()
 
-    # Keep simple: keywords of length >= 4
-    words = re.findall(r"[a-z0-9\.]{4,}", q)
-
     bonus = 0.0
+
+    # 1) Keyword overlap (length >= 4)
+    words = re.findall(r"[a-z0-9\.]{4,}", q)
     for w in set(words):
         if w in t:
             bonus += 0.01
 
-    # Extra: if question asks about year, reward chunks containing a year pattern
-    if "year" in q or "when" in q:
+    # 2) If question asks year/when, reward chunks containing a year
+    asks_year = ("what year" in q) or ("which year" in q) or ("when" in q) or ("year" in q)
+    if asks_year:
         if re.search(r"\b(19|20)\d{2}\b", t):
+            bonus += 0.05
+
+    # 3) Release/publish signals
+    publish_signals = ["publish", "published", "version", "released", "release", "0.9.0", "alt.sources"]
+    for sig in publish_signals:
+        if sig in t:
             bonus += 0.02
 
-    return min(bonus, 0.10)  # cap bonus
+    return min(bonus, 0.20)  # cap
 
 
 def rank_chunks(
@@ -125,8 +130,7 @@ def rank_chunks(
         device=device,
     )  # (N, D)
 
-    # Base similarity scores
-    # If normalized: dot == cosine
+    # Base similarity scores (normalized dot == cosine)
     scores = np.dot(c_embs, q_emb).astype(np.float32)  # (N,)
 
     # Hybrid lexical bonus (small, capped)

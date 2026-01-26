@@ -1,5 +1,5 @@
 # =========================
-# FILE: src/main.py
+# FILE: src/main.py  (FULL)
 # =========================
 """
 main.py
@@ -13,8 +13,7 @@ Capabilities:
 - --question            : rank ALL chunks against a question
 - --top-k               : display-only (0 = show all)
 - --show-full           : print full text for result N (0 = off)
-
-Beginner-friendly, explicit, and stable.
+- --find                : search for evidence substring in pages/base_units/chunks (debug tool)
 """
 
 from __future__ import annotations
@@ -51,14 +50,18 @@ def build_arg_parser() -> argparse.ArgumentParser:
     parser.add_argument("--chunk", action="store_true")
     parser.add_argument("--show-chunks", type=int, default=3)
 
-    # Step 3.3 (diagnostics)
+    # Step 3.3 diagnostics
     parser.add_argument("--debug-boundaries", action="store_true")
     parser.add_argument("--max-boundaries", type=int, default=20)
 
-    # Step 4 (ranking)
+    # Step 4 ranking
     parser.add_argument("--question", type=str, default="")
     parser.add_argument("--top-k", type=int, default=5)
     parser.add_argument("--show-full", type=int, default=0, help="Show full text for result N (0 = off)")
+
+    # Step 5.3 evidence finder
+    parser.add_argument("--find", type=str, default="", help="Search substring in pages/base_units/chunks")
+    parser.add_argument("--find-limit", type=int, default=20, help="Max matches to print")
 
     return parser
 
@@ -118,6 +121,53 @@ def main() -> None:
         normalize_embeddings=e_cfg["normalize_embeddings"],
     )
 
+    # -------------------------
+    # Step 5.3: Find evidence inside pipeline
+    # -------------------------
+    if args.find.strip():
+        needle = args.find.strip().lower()
+        limit = max(1, args.find_limit)
+
+        print(f"\n🔎 Searching for: '{needle}' (limit {limit})")
+
+        # 1) Search extracted pages
+        page_hits = 0
+        for p in pages:
+            if needle in p.text.lower():
+                page_hits += 1
+                before = p.text.lower().split(needle, 1)[0]
+                snippet = before[-80:].replace("\n", " ")
+                print(f"- [PAGE HIT] page {p.page_number} ...{snippet}{needle}...")
+                if page_hits >= limit:
+                    break
+
+        # 2) Search base units (sentences)
+        unit_hits = 0
+        for u in base_units:
+            if needle in u.text.lower():
+                unit_hits += 1
+                print(f"- [UNIT HIT] page {u.page_number}: {u.text}")
+                if unit_hits >= limit:
+                    break
+
+        # 3) Search chunks
+        chunk_hits = 0
+        for c in chunks:
+            if needle in c.text.lower():
+                chunk_hits += 1
+                preview = c.text[:300].replace("\n", " ")
+                print(f"- [CHUNK HIT] {c.chunk_id} page {c.page_number} (words {c.word_count})")
+                print(f"  {preview}...")
+                if chunk_hits >= limit:
+                    break
+
+        if page_hits == 0 and unit_hits == 0 and chunk_hits == 0:
+            print("❌ No matches found in pages, base units, or chunks.")
+        return
+
+    # -------------------------
+    # If user asked to chunk, print chunk info and exit
+    # -------------------------
     if args.chunk:
         print("✅ Semantic chunking complete")
         print(f"Base units: {len(base_units)}")
@@ -135,20 +185,13 @@ def main() -> None:
             print("\n=== Boundary events (why new chunks started) ===")
             for ev in events[: max(0, args.max_boundaries)]:
                 if ev.reason == "semantic_drop":
-                    print(
-                        f"- [semantic_drop] page={ev.page_number} "
-                        f"sim={ev.similarity:.3f} "
-                        f"next='{ev.preview_next_text}...'"
-                    )
+                    print(f"- [semantic_drop] page={ev.page_number} sim={ev.similarity:.3f} next='{ev.preview_next_text}...'")
                 else:
-                    print(
-                        f"- [{ev.reason}] page={ev.page_number} "
-                        f"next='{ev.preview_next_text}...'"
-                    )
+                    print(f"- [{ev.reason}] page={ev.page_number} next='{ev.preview_next_text}...'")
         return
 
     # -------------------------
-    # Step 4/5: ranking (core retrieval + hybrid rerank bonus)
+    # Ranking (core retrieval + hybrid rerank bonus)
     # -------------------------
     if args.question.strip():
         ranked = rank_chunks(
@@ -165,6 +208,7 @@ def main() -> None:
         print(f"\nQuestion: {args.question.strip()}")
         print(f"Chunks ranked: {len(ranked)}")
 
+        # Display only
         top_k = args.top_k
         display = ranked if top_k == 0 else ranked[: max(0, top_k)]
 
@@ -174,7 +218,6 @@ def main() -> None:
             print(f"\n{i}) {rc.score_percent:.0f}% — (page {c.page_number}) [{c.chunk_id}]")
             print(f"{snippet}...")
 
-            # Optional full chunk print
             if args.show_full == i:
                 print("\n--- FULL CHUNK TEXT ---")
                 print(c.text)
@@ -189,6 +232,7 @@ def main() -> None:
     print("  python -m src.main --hello")
     print("  python -m src.main --extract --show-pages 3")
     print("  python -m src.main --chunk --show-chunks 3")
+    print('  python -m src.main --find "February 1991" --find-limit 10')
     print('  python -m src.main --question "What is Python?" --top-k 5 --show-full 1')
 
 
