@@ -1,3 +1,6 @@
+# =========================
+# FILE: src/main.py
+# =========================
 """
 main.py
 Phase 1 - Retrieval-first RAG (CLI)
@@ -9,8 +12,9 @@ Capabilities:
 - --debug-boundaries    : explain WHY chunk boundaries happened
 - --question            : rank ALL chunks against a question
 - --top-k               : display-only (0 = show all)
+- --show-full           : print full text for result N (0 = off)
 
-This file is intentionally verbose and explicit for beginner clarity.
+Beginner-friendly, explicit, and stable.
 """
 
 from __future__ import annotations
@@ -23,10 +27,6 @@ from src.pdf_loader import load_pdf_pages
 from src.chunker import build_base_units, semantic_chunk_with_debug
 from src.ranker import rank_chunks
 
-
-# ============================================================
-# CLI argument parser
-# ============================================================
 
 def build_arg_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
@@ -58,13 +58,10 @@ def build_arg_parser() -> argparse.ArgumentParser:
     # Step 4 (ranking)
     parser.add_argument("--question", type=str, default="")
     parser.add_argument("--top-k", type=int, default=5)
+    parser.add_argument("--show-full", type=int, default=0, help="Show full text for result N (0 = off)")
 
     return parser
 
-
-# ============================================================
-# Main entry
-# ============================================================
 
 def main() -> None:
     args = build_arg_parser().parse_args()
@@ -72,9 +69,9 @@ def main() -> None:
 
     pdf_path = Path(cfg.pdf_path)
 
-    # --------------------------------------------------------
-    # Step 1 — sanity check
-    # --------------------------------------------------------
+    # -------------------------
+    # Step 1: sanity check
+    # -------------------------
     if args.hello:
         print("✅ Hello test passed")
         print(f"Config path: {args.config}")
@@ -82,9 +79,9 @@ def main() -> None:
         print(f"PDF exists? {pdf_path.exists()}")
         return
 
-    # --------------------------------------------------------
-    # Step 2 — PDF extraction
-    # --------------------------------------------------------
+    # -------------------------
+    # Step 2: PDF extraction
+    # -------------------------
     if args.extract:
         pages = load_pdf_pages(cfg.pdf_path)
 
@@ -97,9 +94,9 @@ def main() -> None:
 
         return
 
-    # --------------------------------------------------------
+    # -------------------------
     # Load PDF once (used by chunking & ranking)
-    # --------------------------------------------------------
+    # -------------------------
     pages = load_pdf_pages(cfg.pdf_path)
     page_pairs = [(p.page_number, p.text) for p in pages]
     base_units = build_base_units(page_pairs)
@@ -108,9 +105,9 @@ def main() -> None:
     e_cfg = cfg.raw["embeddings"]
     r_cfg = cfg.raw["retrieval"]
 
-    # --------------------------------------------------------
-    # Step 3 — semantic chunking (+ debug)
-    # --------------------------------------------------------
+    # -------------------------
+    # Step 3: semantic chunking (+ debug)
+    # -------------------------
     chunks, events = semantic_chunk_with_debug(
         base_units=base_units,
         model_name=e_cfg["model_name"],
@@ -125,7 +122,7 @@ def main() -> None:
         print("✅ Semantic chunking complete")
         print(f"Base units: {len(base_units)}")
         print(f"Chunks: {len(chunks)}")
-        print(f"Threshold: {ch_cfg['semantic_threshold']}")
+        print(f"Threshold: {ch_cfg['semantic_threshold']}, lookback_window: {ch_cfg['lookback_window']}")
         print(f"Chunk size words: {ch_cfg['chunk_size_words']}, min_chunk_words: {ch_cfg['min_chunk_words']}")
 
         for i, c in enumerate(chunks[: max(0, args.show_chunks)], start=1):
@@ -148,12 +145,11 @@ def main() -> None:
                         f"- [{ev.reason}] page={ev.page_number} "
                         f"next='{ev.preview_next_text}...'"
                     )
-
         return
 
-    # --------------------------------------------------------
-    # Step 4 — ranking (core retrieval)
-    # --------------------------------------------------------
+    # -------------------------
+    # Step 4/5: ranking (core retrieval + hybrid rerank bonus)
+    # -------------------------
     if args.question.strip():
         ranked = rank_chunks(
             question=args.question.strip(),
@@ -169,7 +165,6 @@ def main() -> None:
         print(f"\nQuestion: {args.question.strip()}")
         print(f"Chunks ranked: {len(ranked)}")
 
-        # Display only
         top_k = args.top_k
         display = ranked if top_k == 0 else ranked[: max(0, top_k)]
 
@@ -179,16 +174,22 @@ def main() -> None:
             print(f"\n{i}) {rc.score_percent:.0f}% — (page {c.page_number}) [{c.chunk_id}]")
             print(f"{snippet}...")
 
+            # Optional full chunk print
+            if args.show_full == i:
+                print("\n--- FULL CHUNK TEXT ---")
+                print(c.text)
+                print("--- END FULL TEXT ---")
+
         return
 
-    # --------------------------------------------------------
+    # -------------------------
     # Default help
-    # --------------------------------------------------------
+    # -------------------------
     print("Nothing to do. Try:")
     print("  python -m src.main --hello")
     print("  python -m src.main --extract --show-pages 3")
     print("  python -m src.main --chunk --show-chunks 3")
-    print('  python -m src.main --question "What is Python?" --top-k 5')
+    print('  python -m src.main --question "What is Python?" --top-k 5 --show-full 1')
 
 
 if __name__ == "__main__":

@@ -1,6 +1,9 @@
+# =========================
+# FILE: src/ranker.py
+# =========================
 """
 ranker.py
-Compute similarity between a question and ALL chunks, then sort.
+Rank ALL chunks for a question (retrieval-first).
 
 Rules:
 - Always rank ALL chunks.
@@ -8,8 +11,12 @@ Rules:
 - Embeddings MUST be L2-normalized.
 - Similarity metric:
   - cosine (default)
-  - dot allowed only if normalized (then dot == cosine)
-- Output score normalized to percent (0..100).
+  - dot allowed only if normalized (dot == cosine when normalized)
+- Scores:
+  - base score: cosine similarity (-1..1 typically, but for normalized ST often ~0..1)
+  - optional: tiny lexical bonus (hybrid rerank) for answer-precision
+- Output:
+  - normalized percent (0..100) where 100=best, 0=worst for THIS query.
 """
 
 from __future__ import annotations
@@ -18,6 +25,7 @@ from dataclasses import dataclass
 from typing import List, Literal
 
 import numpy as np
+import re
 
 from src.chunker import Chunk
 from src.embedder import embed_texts
@@ -29,25 +37,51 @@ SimilarityMetric = Literal["cosine", "dot"]
 @dataclass(frozen=True)
 class RankedChunk:
     chunk: Chunk
-    score: float  # 0.0 .. 1.0
-    score_percent: float  # 0.0 .. 100.0
+    score: float          # final score used for sorting
+    score_percent: float  # 0..100 for display
 
 
-def _normalize_percent(scores_0_1: np.ndarray) -> np.ndarray:
+def _normalize_percent(scores: np.ndarray) -> np.ndarray:
     """
-    Map scores to 0..100 using min-max normalization over this query result set.
-
-    Why min-max?
-    - User asked: 100% = best match, 0% = worst match (per query).
-    - This matches your "re-ordered doc" idea.
-
-    Note: If all scores equal, we return all 100.
+    Map scores to 0..100 using min-max normalization per query.
+    This matches your rule: 100% = best, 0% = worst for the query.
     """
-    s_min = float(scores_0_1.min())
-    s_max = float(scores_0_1.max())
+    s_min = float(scores.min())
+    s_max = float(scores.max())
     if s_max - s_min < 1e-12:
-        return np.full_like(scores_0_1, 100.0, dtype=np.float32)
-    return ((scores_0_1 - s_min) / (s_max - s_min) * 100.0).astype(np.float32)
+        return np.full_like(scores, 100.0, dtype=np.float32)
+    return ((scores - s_min) / (s_max - s_min) * 100.0).astype(np.float32)
+
+
+def keyword_bonus(question: str, text: str) -> float:
+    """
+    Tiny deterministic lexical bonus to improve answer-precision.
+
+    Why?
+    - Embeddings are great for meaning, but sometimes factual questions
+      benefit from exact token presence (years, "published", "version", etc.)
+
+    This is NOT training, NOT LLM, still pure retrieval-first logic.
+
+    Bonus is capped to avoid overpowering semantic similarity.
+    """
+    q = question.lower()
+    t = text.lower()
+
+    # Keep simple: keywords of length >= 4
+    words = re.findall(r"[a-z0-9\.]{4,}", q)
+
+    bonus = 0.0
+    for w in set(words):
+        if w in t:
+            bonus += 0.01
+
+    # Extra: if question asks about year, reward chunks containing a year pattern
+    if "year" in q or "when" in q:
+        if re.search(r"\b(19|20)\d{2}\b", t):
+            bonus += 0.02
+
+    return min(bonus, 0.10)  # cap bonus
 
 
 def rank_chunks(
@@ -61,7 +95,7 @@ def rank_chunks(
     normalize_to_percent: bool = True,
 ) -> List[RankedChunk]:
     """
-    Rank ALL chunks for a question and return sorted list (best -> worst).
+    Rank ALL chunks for a question and return a sorted list (best -> worst).
     """
     if not chunks:
         return []
@@ -69,11 +103,10 @@ def rank_chunks(
     if metric not in ("cosine", "dot"):
         raise ValueError("metric must be 'cosine' or 'dot'")
 
-    # Enforce normalization rule
     if metric == "dot" and not normalize_embeddings:
         raise ValueError("dot metric is only allowed when embeddings are normalized (dot == cosine).")
 
-    # Embed question (shape: (1, D))
+    # Embed question
     q_emb = embed_texts(
         [question],
         model_name=model_name,
@@ -82,7 +115,7 @@ def rank_chunks(
         device=device,
     )[0]  # (D,)
 
-    # Embed all chunks (shape: (N, D))
+    # Embed all chunks
     chunk_texts = [c.text for c in chunks]
     c_embs = embed_texts(
         chunk_texts,
@@ -92,15 +125,16 @@ def rank_chunks(
         device=device,
     )  # (N, D)
 
-    # Similarity for each chunk (N,)
+    # Base similarity scores
     # If normalized: dot == cosine
-    scores = np.dot(c_embs, q_emb)  # (N,)
+    scores = np.dot(c_embs, q_emb).astype(np.float32)  # (N,)
 
-    # Convert to percent
-    if normalize_to_percent:
-        perc = _normalize_percent(scores)
-    else:
-        perc = (scores * 100.0).astype(np.float32)
+    # Hybrid lexical bonus (small, capped)
+    bonuses = np.array([keyword_bonus(question, c.text) for c in chunks], dtype=np.float32)
+    scores = scores + bonuses
+
+    # Percent display
+    perc = _normalize_percent(scores) if normalize_to_percent else (scores * 100.0)
 
     ranked: List[RankedChunk] = []
     for c, s, p in zip(chunks, scores.tolist(), perc.tolist()):
