@@ -1,49 +1,63 @@
-"""
-pdf_loader.py
-Loads a PDF from disk and extracts text page-by-page.
-
-Why page-by-page?
-- Later, each chunk must keep its source page number for traceability.
-"""
+# =========================
+# FILE: src/pdf_loader.py
+# =========================
 
 from __future__ import annotations
 
 from dataclasses import dataclass
-from pathlib import Path
-from typing import List
+from typing import List, Optional
 
 from pypdf import PdfReader
 
 
-@dataclass(frozen=True)
+@dataclass
 class PageText:
-    """One PDF page worth of extracted text."""
-    page_number: int  # 1-based (humans count from 1)
+    """
+    Represents extracted text from a single PDF page.
+
+    page_number: PDF internal page number (1-based)
+    printed_page: page_number + page_offset (can be negative in front-matter)
+    """
+    page_number: int
+    printed_page: int
     text: str
 
 
-def load_pdf_pages(pdf_path: str) -> List[PageText]:
+def load_pdf_pages(
+    pdf_path: str,
+    page_offset: int = 0,
+    max_pages: Optional[int] = None,
+) -> List[PageText]:
     """
-    Extract text from every page in the PDF.
+    Extract text from a PDF.
 
-    Notes:
-    - Some PDF pages may return None/empty text (scanned PDFs, images, etc.)
-    - We normalize by stripping whitespace.
+    Args:
+        pdf_path: Path to the PDF file (e.g. data/latest.pdf)
+        page_offset: Add this value to the PDF page number to produce printed_page.
+                     Example: if printed numbers start at PDF page 5, then page_offset = -4.
+        max_pages: If provided, only load first N pages (for debugging).
     """
-    path = Path(pdf_path)
-    if not path.exists():
-        raise FileNotFoundError(f"PDF not found at path: {pdf_path}")
-
-    reader = PdfReader(str(path))
+    reader = PdfReader(pdf_path)
 
     pages: List[PageText] = []
-    for idx, page in enumerate(reader.pages):
-        raw = page.extract_text() or ""
-        cleaned = raw.strip()
+    total_pages = len(reader.pages)
 
-        # Keep page even if empty? For retrieval we usually skip empties.
-        # Here: we skip truly empty pages to reduce noise.
-        if cleaned:
-            pages.append(PageText(page_number=idx + 1, text=cleaned))
+    limit = total_pages if max_pages is None else min(max_pages, total_pages)
+
+    for i in range(limit):
+        pdf_page_num = i + 1  # 1-based
+        printed_page = pdf_page_num + int(page_offset)
+
+        raw = reader.pages[i].extract_text() or ""
+        text = raw.strip()
+
+        if text:  # keep only non-empty pages
+            pages.append(
+                PageText(
+                    page_number=pdf_page_num,
+                    printed_page=printed_page,
+                    text=text,
+                )
+            )
 
     return pages
