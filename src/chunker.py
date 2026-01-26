@@ -6,6 +6,8 @@ Steps:
 1) Convert each page text into small "base units" (sentences).
 2) Embed each base unit.
 3) Walk through units in order and merge into chunks while topic stays similar.
+4) Enforce min_chunk_words in a robust way (no tiny chunks in final output).
+5) Renumber chunk IDs sequentially after merging (no skipping IDs).
 """
 
 from __future__ import annotations
@@ -45,10 +47,9 @@ def _split_into_sentences(text: str) -> List[str]:
     # Normalize whitespace
     cleaned = " ".join(text.replace("\n", " ").split())
 
-    # Split on common sentence endings.
-    # We keep it simple: ".", "?", "!"
+    # Split on common sentence endings: ".", "?", "!"
     sentences: List[str] = []
-    buf = []
+    buf: List[str] = []
     for ch in cleaned:
         buf.append(ch)
         if ch in [".", "?", "!"]:
@@ -57,29 +58,27 @@ def _split_into_sentences(text: str) -> List[str]:
                 sentences.append(s)
             buf = []
 
-    # leftover
+    # leftover text (no final punctuation)
     tail = "".join(buf).strip()
     if tail:
         sentences.append(tail)
 
-    # remove very tiny fragments
-    sentences = [s.strip() for s in sentences if len(s.strip()) > 0]
-    return sentences
+    return [s.strip() for s in sentences if s.strip()]
 
 
 def build_base_units(pages: List[Tuple[int, str]], base_unit: str = "sentence") -> List[BaseUnit]:
     """
-    pages: list of (page_number, page_text)
+    Convert pages into base units.
 
-    base_unit currently supports:
-    - "sentence" (default)
+    pages: list of (page_number, page_text)
+    base_unit: currently supports only "sentence" in this project phase.
     """
     units: List[BaseUnit] = []
 
-    for page_number, page_text in pages:
-        if base_unit != "sentence":
-            raise ValueError("Only base_unit='sentence' is supported in Step 3.")
+    if base_unit != "sentence":
+        raise ValueError("Only base_unit='sentence' is supported in Step 3.")
 
+    for page_number, page_text in pages:
         for s in _split_into_sentences(page_text):
             wc = len(s.split())
             # Skip extremely short noise
@@ -91,7 +90,10 @@ def build_base_units(pages: List[Tuple[int, str]], base_unit: str = "sentence") 
 
 
 def _cosine(a: np.ndarray, b: np.ndarray) -> float:
-    """Cosine similarity assuming vectors are already L2-normalized."""
+    """
+    Cosine similarity assuming vectors are already L2-normalized.
+    If vectors are normalized: dot(a, b) == cosine(a, b).
+    """
     return float(np.dot(a, b))
 
 
@@ -111,7 +113,8 @@ def semantic_chunk(
     - Compare current unit to recent context embedding (lookback_window)
     - If similarity < threshold => start new chunk
     - If chunk word_count >= chunk_size_words => start new chunk
-    - Enforce min_chunk_words by merging tiny chunks into the next chunk when possible
+    - Enforce min_chunk_words via post-processing merges
+    - Renumber IDs after final merge
     """
     if not base_units:
         return []
@@ -127,6 +130,7 @@ def semantic_chunk(
     chunk_index = 0
 
     def flush_chunk() -> None:
+        """Push current chunk to output list and reset working buffers."""
         nonlocal chunk_index, current_texts, current_wc, current_page
         if not current_texts:
             return
@@ -145,7 +149,7 @@ def semantic_chunk(
     for i in range(1, len(base_units)):
         u = base_units[i]
 
-        # If page changes, we flush chunk to preserve page traceability (simpler for Phase 1)
+        # If page changes, flush chunk to preserve page traceability (simple & safe for Phase 1)
         if u.page_number != current_page and current_texts:
             flush_chunk()
             current_page = u.page_number
@@ -154,47 +158,77 @@ def semantic_chunk(
         if current_wc >= chunk_size_words and current_texts:
             flush_chunk()
 
-        # Compute context embedding from last lookback_window units (including current chunk tail)
+        # Compute context embedding from last lookback_window units
         start = max(0, i - lookback_window)
         context_emb = unit_embs[start:i].mean(axis=0)
-        # Since mean may break exact normalization, renormalize if requested
+
+        # Mean breaks exact normalization, so re-normalize the context vector if needed
         if normalize_embeddings:
             norm = np.linalg.norm(context_emb)
             if norm > 0:
                 context_emb = context_emb / norm
 
-        sim = _cosine(context_emb, unit_embs[i])  # dot == cosine if normalized
+        sim = _cosine(context_emb, unit_embs[i])
 
+        # If topic changed, start new chunk
         if sim < threshold and current_texts:
             flush_chunk()
 
-        # add unit to current chunk
+        # Add unit to current chunk
         if not current_texts:
             current_page = u.page_number
         current_texts.append(u.text)
         current_wc += u.word_count
 
+    # Flush last chunk
     flush_chunk()
 
-    # Post-process: merge chunks that are too small into the next chunk (simple pass)
+    # ----------------------------
+    # Post-process (IMPORTANT):
+    # Enforce min_chunk_words robustly by merging small chunks.
+    # Strategy:
+    # - If a chunk is too small, merge it into the previous chunk if possible.
+    # - Otherwise merge into the next chunk (rare, only if it's the first).
+    # ----------------------------
     merged: List[Chunk] = []
-    i = 0
-    while i < len(chunks):
-        c = chunks[i]
-        if c.word_count < min_chunk_words and i + 1 < len(chunks):
-            nxt = chunks[i + 1]
-            combined_text = (c.text + " " + nxt.text).strip()
-            combined_wc = c.word_count + nxt.word_count
-            merged_chunk = Chunk(
-                chunk_id=c.chunk_id,          # keep first id (simple)
-                page_number=c.page_number,    # keep first page
-                text=combined_text,
-                word_count=combined_wc,
+
+    for c in chunks:
+        if not merged:
+            merged.append(c)
+            continue
+
+        if c.word_count < min_chunk_words:
+            prev = merged[-1]
+            merged[-1] = Chunk(
+                chunk_id=prev.chunk_id,
+                page_number=prev.page_number,
+                text=(prev.text + " " + c.text).strip(),
+                word_count=prev.word_count + c.word_count,
             )
-            merged.append(merged_chunk)
-            i += 2
         else:
             merged.append(c)
-            i += 1
 
-    return merged
+    # Edge case: if the last chunk is still too small, merge into previous
+    if len(merged) >= 2 and merged[-1].word_count < min_chunk_words:
+        last = merged.pop()
+        prev = merged[-1]
+        merged[-1] = Chunk(
+            chunk_id=prev.chunk_id,
+            page_number=prev.page_number,
+            text=(prev.text + " " + last.text).strip(),
+            word_count=prev.word_count + last.word_count,
+        )
+
+    # Re-number chunk IDs sequentially after merging so IDs never skip.
+    renumbered: List[Chunk] = []
+    for idx, c in enumerate(merged, start=1):
+        renumbered.append(
+            Chunk(
+                chunk_id=f"chunk-{idx:04d}",
+                page_number=c.page_number,
+                text=c.text,
+                word_count=c.word_count,
+            )
+        )
+
+    return renumbered
