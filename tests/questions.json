@@ -1,0 +1,9 @@
+{
+  "questions": [
+    "Who published the first version of Python and in what year?",
+    "What is the difference between a list and a tuple?",
+    "What is the output of list(range(1, 10, 2))?",
+    "zip() vs enumerate()?",
+    "Python 2 vs Python 3?"
+  ]
+}
