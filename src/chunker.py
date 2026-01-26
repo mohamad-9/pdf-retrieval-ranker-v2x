@@ -1,13 +1,14 @@
 """
 chunker.py
-Semantic chunking implementation.
+Semantic chunking implementation (Phase 1).
 
-Steps:
-1) Convert each page text into small "base units" (sentences).
-2) Embed each base unit.
-3) Walk through units in order and merge into chunks while topic stays similar.
-4) Enforce min_chunk_words in a robust way (no tiny chunks in final output).
-5) Renumber chunk IDs sequentially after merging (no skipping IDs).
+Key requirements:
+- Build chunks by topic similarity (semantic threshold).
+- Preserve page number (traceability).
+- Enforce:
+  - min_chunk_words (no tiny chunks)
+  - chunk_size_words (avoid huge chunks)
+- Chunk IDs must be sequential (no skipping).
 """
 
 from __future__ import annotations
@@ -22,7 +23,6 @@ from src.embedder import embed_texts
 
 @dataclass(frozen=True)
 class BaseUnit:
-    """Smallest unit used for semantic chunking (usually a sentence)."""
     page_number: int
     text: str
     word_count: int
@@ -30,7 +30,6 @@ class BaseUnit:
 
 @dataclass(frozen=True)
 class Chunk:
-    """Final chunk produced by semantic chunking."""
     chunk_id: str
     page_number: int
     text: str
@@ -39,15 +38,13 @@ class Chunk:
 
 def _split_into_sentences(text: str) -> List[str]:
     """
-    Simple sentence splitter (beginner-friendly, no extra libs).
-    Not perfect, but good enough for Phase 1.
+    Simple sentence splitter (no extra libs).
+    Good enough for Phase 1.
 
-    Later we can replace this with spaCy or nltk for better splitting.
+    Later we can use spaCy for better sentence boundaries.
     """
-    # Normalize whitespace
     cleaned = " ".join(text.replace("\n", " ").split())
 
-    # Split on common sentence endings: ".", "?", "!"
     sentences: List[str] = []
     buf: List[str] = []
     for ch in cleaned:
@@ -58,7 +55,6 @@ def _split_into_sentences(text: str) -> List[str]:
                 sentences.append(s)
             buf = []
 
-    # leftover text (no final punctuation)
     tail = "".join(buf).strip()
     if tail:
         sentences.append(tail)
@@ -69,32 +65,124 @@ def _split_into_sentences(text: str) -> List[str]:
 def build_base_units(pages: List[Tuple[int, str]], base_unit: str = "sentence") -> List[BaseUnit]:
     """
     Convert pages into base units.
-
-    pages: list of (page_number, page_text)
-    base_unit: currently supports only "sentence" in this project phase.
+    pages: list of (page_number, text)
     """
-    units: List[BaseUnit] = []
-
     if base_unit != "sentence":
-        raise ValueError("Only base_unit='sentence' is supported in Step 3.")
+        raise ValueError("Only base_unit='sentence' is supported in this phase.")
 
+    units: List[BaseUnit] = []
     for page_number, page_text in pages:
         for s in _split_into_sentences(page_text):
             wc = len(s.split())
-            # Skip extremely short noise
             if wc < 3:
                 continue
             units.append(BaseUnit(page_number=page_number, text=s, word_count=wc))
-
     return units
 
 
 def _cosine(a: np.ndarray, b: np.ndarray) -> float:
-    """
-    Cosine similarity assuming vectors are already L2-normalized.
-    If vectors are normalized: dot(a, b) == cosine(a, b).
-    """
+    """Cosine similarity if vectors are L2-normalized."""
     return float(np.dot(a, b))
+
+
+def _merge_chunks(left: Chunk, right: Chunk) -> Chunk:
+    """Merge right into left (keep left page_number)."""
+    return Chunk(
+        chunk_id=left.chunk_id,
+        page_number=left.page_number,
+        text=(left.text + " " + right.text).strip(),
+        word_count=left.word_count + right.word_count,
+    )
+
+
+def _enforce_min_without_breaking_max(
+    chunks: List[Chunk],
+    min_chunk_words: int,
+    chunk_size_words: int,
+) -> List[Chunk]:
+    """
+    Fix tiny chunks while trying NOT to exceed chunk_size_words.
+
+    Strategy for a tiny chunk at index i:
+    - Try merge into previous if prev_wc + cur_wc <= chunk_size_words
+    - Else try merge into next if cur_wc + next_wc <= chunk_size_words (merge cur into next)
+    - Else merge into the neighbor that results in the smaller combined chunk
+      (still might exceed, but avoids runaway giant chunks).
+    """
+    if not chunks:
+        return []
+
+    # Work on a mutable list
+    out = chunks[:]
+
+    i = 0
+    while i < len(out):
+        c = out[i]
+
+        if c.word_count >= min_chunk_words:
+            i += 1
+            continue
+
+        prev_exists = i - 1 >= 0
+        next_exists = i + 1 < len(out)
+
+        # If it's the only chunk, nothing we can do
+        if not prev_exists and not next_exists:
+            break
+
+        # Prefer merge into previous if it fits max
+        if prev_exists:
+            prev = out[i - 1]
+            if prev.word_count + c.word_count <= chunk_size_words:
+                out[i - 1] = _merge_chunks(prev, c)
+                out.pop(i)
+                # Step back to re-check previous in case it became tiny (unlikely)
+                i = max(0, i - 1)
+                continue
+
+        # Else try merge into next if it fits max (merge current into next by making next the "left")
+        if next_exists:
+            nxt = out[i + 1]
+            if c.word_count + nxt.word_count <= chunk_size_words:
+                out[i + 1] = _merge_chunks(c, nxt)  # keep current page_number
+                out.pop(i)
+                # Keep i the same to re-check the new chunk at i (which was next)
+                continue
+
+        # If neither merge fits max, choose the smaller combined neighbor to avoid runaway giant chunks
+        if prev_exists and next_exists:
+            prev = out[i - 1]
+            nxt = out[i + 1]
+            combine_prev = prev.word_count + c.word_count
+            combine_next = c.word_count + nxt.word_count
+
+            if combine_prev <= combine_next:
+                out[i - 1] = _merge_chunks(prev, c)
+                out.pop(i)
+                i = max(0, i - 1)
+            else:
+                out[i + 1] = _merge_chunks(c, nxt)
+                out.pop(i)
+            continue
+
+        # If only previous exists (last chunk)
+        if prev_exists and not next_exists:
+            prev = out[i - 1]
+            out[i - 1] = _merge_chunks(prev, c)
+            out.pop(i)
+            i = max(0, i - 1)
+            continue
+
+        # If only next exists (first chunk)
+        if next_exists and not prev_exists:
+            nxt = out[i + 1]
+            out[i + 1] = _merge_chunks(c, nxt)
+            out.pop(i)
+            continue
+
+        i += 1
+
+    return out
 
 
 def semantic_chunk(
@@ -109,17 +197,15 @@ def semantic_chunk(
     """
     Create semantic chunks by merging base units while topic remains similar.
 
-    Rules:
-    - Compare current unit to recent context embedding (lookback_window)
-    - If similarity < threshold => start new chunk
-    - If chunk word_count >= chunk_size_words => start new chunk
-    - Enforce min_chunk_words via post-processing merges
-    - Renumber IDs after final merge
+    - We flush on page boundary (simple traceability for Phase 1).
+    - We flush when similarity drops below threshold.
+    - We flush when chunk reaches chunk_size_words.
+    - Then we post-process tiny chunks safely.
+    - Then we renumber chunk IDs.
     """
     if not base_units:
         return []
 
-    # Embed all base units in one go (batching handled in embedder.py)
     unit_texts = [u.text for u in base_units]
     unit_embs = embed_texts(unit_texts, model_name=model_name, normalize=normalize_embeddings)
 
@@ -130,39 +216,41 @@ def semantic_chunk(
     chunk_index = 0
 
     def flush_chunk() -> None:
-        """Push current chunk to output list and reset working buffers."""
         nonlocal chunk_index, current_texts, current_wc, current_page
         if not current_texts:
             return
         chunk_index += 1
-        chunk_id = f"chunk-{chunk_index:04d}"
-        text = " ".join(current_texts).strip()
-        chunks.append(Chunk(chunk_id=chunk_id, page_number=current_page, text=text, word_count=current_wc))
+        chunks.append(
+            Chunk(
+                chunk_id=f"chunk-{chunk_index:04d}",
+                page_number=current_page,
+                text=" ".join(current_texts).strip(),
+                word_count=current_wc,
+            )
+        )
         current_texts = []
         current_wc = 0
 
-    # Start with first unit
+    # start
     current_texts.append(base_units[0].text)
     current_wc += base_units[0].word_count
-    current_page = base_units[0].page_number
 
     for i in range(1, len(base_units)):
         u = base_units[i]
 
-        # If page changes, flush chunk to preserve page traceability (simple & safe for Phase 1)
+        # page boundary flush (Phase 1)
         if u.page_number != current_page and current_texts:
             flush_chunk()
             current_page = u.page_number
 
-        # If chunk too big, flush
+        # size cap flush
         if current_wc >= chunk_size_words and current_texts:
             flush_chunk()
 
-        # Compute context embedding from last lookback_window units
+        # context embedding (lookback)
         start = max(0, i - lookback_window)
         context_emb = unit_embs[start:i].mean(axis=0)
 
-        # Mean breaks exact normalization, so re-normalize the context vector if needed
         if normalize_embeddings:
             norm = np.linalg.norm(context_emb)
             if norm > 0:
@@ -170,58 +258,27 @@ def semantic_chunk(
 
         sim = _cosine(context_emb, unit_embs[i])
 
-        # If topic changed, start new chunk
         if sim < threshold and current_texts:
             flush_chunk()
 
-        # Add unit to current chunk
         if not current_texts:
             current_page = u.page_number
+
         current_texts.append(u.text)
         current_wc += u.word_count
 
-    # Flush last chunk
     flush_chunk()
 
-    # ----------------------------
-    # Post-process (IMPORTANT):
-    # Enforce min_chunk_words robustly by merging small chunks.
-    # Strategy:
-    # - If a chunk is too small, merge it into the previous chunk if possible.
-    # - Otherwise merge into the next chunk (rare, only if it's the first).
-    # ----------------------------
-    merged: List[Chunk] = []
+    # Enforce min without creating huge chunks
+    fixed = _enforce_min_without_breaking_max(
+        chunks=chunks,
+        min_chunk_words=min_chunk_words,
+        chunk_size_words=chunk_size_words,
+    )
 
-    for c in chunks:
-        if not merged:
-            merged.append(c)
-            continue
-
-        if c.word_count < min_chunk_words:
-            prev = merged[-1]
-            merged[-1] = Chunk(
-                chunk_id=prev.chunk_id,
-                page_number=prev.page_number,
-                text=(prev.text + " " + c.text).strip(),
-                word_count=prev.word_count + c.word_count,
-            )
-        else:
-            merged.append(c)
-
-    # Edge case: if the last chunk is still too small, merge into previous
-    if len(merged) >= 2 and merged[-1].word_count < min_chunk_words:
-        last = merged.pop()
-        prev = merged[-1]
-        merged[-1] = Chunk(
-            chunk_id=prev.chunk_id,
-            page_number=prev.page_number,
-            text=(prev.text + " " + last.text).strip(),
-            word_count=prev.word_count + last.word_count,
-        )
-
-    # Re-number chunk IDs sequentially after merging so IDs never skip.
+    # Renumber IDs sequentially (no gaps)
     renumbered: List[Chunk] = []
-    for idx, c in enumerate(merged, start=1):
+    for idx, c in enumerate(fixed, start=1):
         renumbered.append(
             Chunk(
                 chunk_id=f"chunk-{idx:04d}",
