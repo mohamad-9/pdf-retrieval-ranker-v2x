@@ -6,7 +6,7 @@ from pydantic import BaseModel, Field
 from src.eval_runner import run_eval
 from src.eval_metrics import compute_diagnostics
 from src.retrieval_service import build_index, query_index
-from src.answer_service import answer_question
+from src.answer_service import answer_llm_question, answer_question
 
 from src.index_store import load_index
 from src.embedder import Embedder
@@ -185,6 +185,20 @@ def eval_summary_endpoint(payload: EvalSummaryRequest | None = None) -> dict:
 def answer_endpoint(payload: AnswerRequest) -> dict:
     try:
         return answer_question(
+            config_path=payload.config_path,
+            question=payload.question,
+            top_k=payload.top_k,
+        )
+    except FileNotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.post("/answer_llm")
+def answer_llm_endpoint(payload: AnswerRequest) -> dict:
+    try:
+        return answer_llm_question(
             config_path=payload.config_path,
             question=payload.question,
             top_k=payload.top_k,

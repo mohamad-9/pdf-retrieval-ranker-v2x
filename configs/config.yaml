@@ -34,6 +34,16 @@ retrieval:
   lexical_weight: 0.12          # small (0.08–0.20 is typical)
   code_query_extra_weight: 0.10 # added on top when query looks like code
 
+llm:
+  enabled: true
+  provider: "ollama"
+  base_url: "http://127.0.0.1:11434"
+  model: "llama3.2:3b"
+  timeout_s: 60
+  max_context_chars: 12000
+  temperature: 0.0
+
+
 future_llm:
   provider: "ollama"            # ollama | huggingface
   ollama_model: "phi3:mini"

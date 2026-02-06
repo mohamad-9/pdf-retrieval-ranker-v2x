@@ -38,6 +38,15 @@ class Settings:
     min_chunk_words: int = 40
     lookback_window: int = 3
 
+    # llm (optional)
+    llm_enabled: bool = False
+    llm_provider: str = "ollama"
+    llm_base_url: str = "http://127.0.0.1:11434"
+    llm_model: str = "llama3.2:3b"
+    llm_timeout_s: int = 60
+    llm_max_context_chars: int = 12000
+    llm_temperature: float = 0.0
+
 
 def load_settings(config_path: str = "configs/config.yaml") -> Settings:
     path = Path(config_path)
@@ -50,6 +59,7 @@ def load_settings(config_path: str = "configs/config.yaml") -> Settings:
     emb = raw.get("embeddings", {}) or {}
     chunk = raw.get("chunking", {}) or {}
     ret = raw.get("retrieval", {}) or {}
+    llm = raw.get("llm", {}) or {}
 
     return Settings(
         pdf_path=data.get("pdf_path", "data/latest.pdf"),
@@ -73,4 +83,12 @@ def load_settings(config_path: str = "configs/config.yaml") -> Settings:
         hybrid_enabled=bool(ret.get("hybrid_enabled", False)),
         lexical_weight=float(ret.get("lexical_weight", 0.12)),
         code_query_extra_weight=float(ret.get("code_query_extra_weight", 0.10)),
+
+        llm_enabled=bool(llm.get("enabled", False)),
+        llm_provider=str(llm.get("provider", "ollama")),
+        llm_base_url=str(llm.get("base_url", "http://127.0.0.1:11434")),
+        llm_model=str(llm.get("model", "llama3.2:3b")),
+        llm_timeout_s=int(llm.get("timeout_s", 60)),
+        llm_max_context_chars=int(llm.get("max_context_chars", 12000)),
+        llm_temperature=float(llm.get("temperature", 0.0)),
     )
