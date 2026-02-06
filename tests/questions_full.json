@@ -1,0 +1,23 @@
+[
+  { "question": "Who published the first version of Python and in what year?" },
+  { "question": "What is the specific command listed to create the 'bpes' environment with Python 3.6?" },
+  { "question": "According to the Zen of Python, what is preferred over implicit?" },
+  { "question": "What are the three main advantages of using Python for scientific work listed in the introduction?" },
+  { "question": "Which IDE does the document recommend for this course and why?" },
+  { "question": "What is the difference between a list and a tuple?" },
+  { "question": "How do you access the last element of a list using negative indexing?" },
+  { "question": "What is the output of the command list(range(1, 10, 2))?" },
+  { "question": "How do you add a new key-value pair to an existing dictionary?" },
+  { "question": "What is the specific rule mentioned regarding commented out lines in finished scripts?" },
+
+  { "question": "Explain the difference between the zip() function and the enumerate() function." },
+  { "question": "What does the document say about Python 2 versus Python 3?" },
+  { "question": "Which library is recommended for Complex network analysis?" },
+  { "question": "What is the syntax to define a function that takes an arbitrary number of keyword arguments?" },
+  { "question": "How do you format a string to insert a variable x into the sentence \"The value is [x]\"?" },
+  { "question": "What is the purpose of the PYTHONPATH environment variable?" },
+  { "question": "Which package is recommended for working with Multi-dimensional arrays?" },
+  { "question": "What is the result of the boolean operation True and False?" },
+  { "question": "How do you import only the pi constant from the math module?" },
+  { "question": "What is the Zero-based indexing rule in Python?" }
+]

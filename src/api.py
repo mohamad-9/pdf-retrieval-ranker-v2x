@@ -1,0 +1,88 @@
+from __future__ import annotations
+
+from fastapi import FastAPI, HTTPException
+from pydantic import BaseModel, Field
+
+from src.eval_runner import run_eval
+from src.retrieval_service import build_index, query_index
+
+
+app = FastAPI(
+    title="pdf-retrieval-ranker-v2x API",
+    version="0.1.0",
+    description="Thin API wrapper for deterministic retrieval workflows.",
+)
+
+
+class BuildIndexRequest(BaseModel):
+    config_path: str = "configs/config.yaml"
+
+
+class QueryRequest(BaseModel):
+    question: str = Field(..., min_length=1, description="User question to retrieve evidence for.")
+    top_k: int = Field(default=10, ge=0, description="0 returns all ranked chunks.")
+    show_full_first_n: int = Field(default=1, ge=0)
+    config_path: str = "configs/config.yaml"
+
+
+class EvalRequest(BaseModel):
+    config_path: str = "configs/config.yaml"
+    questions_path: str = "data/questions.json"
+    out_path: str = "outputs/eval_results.json"
+    top_k: int = Field(default=10, ge=0)
+
+
+@app.post("/build-index")
+def build_index_endpoint(payload: BuildIndexRequest | None = None) -> dict:
+    body = payload or BuildIndexRequest()
+    try:
+        result = build_index(config_path=body.config_path)
+    except FileNotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    return {
+        "success": True,
+        "chunks": result["chunks"],
+        "embeddings_shape": result["embeddings_shape"],
+        "index_chunks_path": result["index_chunks_path"],
+        "index_embeddings_path": result["index_embeddings_path"],
+    }
+
+
+@app.post("/query")
+def query_endpoint(payload: QueryRequest) -> dict:
+    try:
+        return query_index(
+            config_path=payload.config_path,
+            question=payload.question,
+            top_k=payload.top_k,
+            show_full_first_n=payload.show_full_first_n,
+        )
+    except FileNotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.post("/eval")
+def eval_endpoint(payload: EvalRequest | None = None) -> dict:
+    body = payload or EvalRequest()
+    try:
+        eval_payload = run_eval(
+            config_path=body.config_path,
+            questions_path=body.questions_path,
+            out_path=body.out_path,
+            top_k=body.top_k,
+        )
+    except FileNotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    return {
+        "success": True,
+        "total_questions": len(eval_payload.get("results", [])),
+        "output_path": body.out_path,
+    }

@@ -1,21 +1,12 @@
-# Python
+# python
 __pycache__/
 *.pyc
-*.pyo
-*.pyd
-
-# Virtual env
 .venv/
 
-# OS
-.DS_Store
+# outputs/artifacts
+outputs/
+data/*.json
+*.npy
 
-# Env files
-.env
-
-# Editor
-.vscode/
-
-# Local artifacts
-*.log
+# hf cache (optional)
 .cache/

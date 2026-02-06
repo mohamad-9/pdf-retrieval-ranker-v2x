@@ -4,6 +4,8 @@ project:
 
 data:
   pdf_path: "data/latest.pdf"
+  page_number_offset: -4   # printed_page = pdf_page + offset (adjust if needed)
+
 
 chunking:
   strategy: "semantic"          # paragraph | recursive | sliding_window | semantic
@@ -27,6 +29,10 @@ retrieval:
   sort_all_chunks: true
   similarity_metric: "cosine"   # cosine | dot
   normalize_to_percent: true
+  # Hybrid (small heuristic) — no extra dependencies
+  hybrid_enabled: true
+  lexical_weight: 0.12          # small (0.08–0.20 is typical)
+  code_query_extra_weight: 0.10 # added on top when query looks like code
 
 future_llm:
   provider: "ollama"            # ollama | huggingface

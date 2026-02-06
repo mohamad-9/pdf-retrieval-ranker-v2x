@@ -1,9 +1,22 @@
-{
-  "questions": [
-    "Who published the first version of Python and in what year?",
-    "What is the difference between a list and a tuple?",
-    "What is the output of list(range(1, 10, 2))?",
-    "zip() vs enumerate()?",
-    "Python 2 vs Python 3?"
-  ]
-}
+[
+  { "id": "Q1", "question": "Who published the first version of Python and in what year?" },
+  { "id": "Q2", "question": "What is the specific command listed to create the 'bpes' environment with Python 3.6?" },
+  { "id": "Q3", "question": "According to the \"Zen of Python\", what is preferred over \"implicit\"?" },
+  { "id": "Q4", "question": "What are the three main advantages of using Python for scientific work listed in the introduction?" },
+  { "id": "Q5", "question": "Which IDE does the document recommend for this course and why?" },
+  { "id": "Q6", "question": "What is the difference between a list and a tuple?" },
+  { "id": "Q7", "question": "How do you access the last element of a list using negative indexing?" },
+  { "id": "Q8", "question": "What is the output of the command list(range(1, 10, 2))?" },
+  { "id": "Q9", "question": "How do you add a new key-value pair to an existing dictionary?" },
+  { "id": "Q10", "question": "What is the specific rule mentioned regarding \"commented out lines\" in finished scripts?" },
+  { "id": "Q11", "question": "Explain the difference between the zip() function and the enumerate() function." },
+  { "id": "Q12", "question": "What does the document say about Python 2 versus Python 3?" },
+  { "id": "Q13", "question": "Which library is recommended for \"Complex network analysis\"?" },
+  { "id": "Q14", "question": "What is the syntax to define a function that takes an arbitrary number of keyword arguments?" },
+  { "id": "Q15", "question": "How do you format a string to insert a variable x into the sentence \"The value is [x]\"?" },
+  { "id": "Q16", "question": "What is the purpose of the PYTHONPATH environment variable?" },
+  { "id": "Q17", "question": "Which package is recommended for working with \"Multi-dimensional arrays\"?" },
+  { "id": "Q18", "question": "What is the result of the boolean operation True and False?" },
+  { "id": "Q19", "question": "How do you import only the pi constant from the math module?" },
+  { "id": "Q20", "question": "What is the \"Zero-based indexing\" rule in Python?" }
+]
