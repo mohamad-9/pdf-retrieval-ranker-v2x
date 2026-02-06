@@ -1,0 +1,142 @@
+[
+  {
+    "id": "Q1",
+    "question": "Who published the first version of Python and in what year?",
+    "expected_answer": "Guido Van Rossum published the first version of Python code in February 1991.",
+    "match_type": "contains",
+    "notes": "manual seed factoid answer"
+  },
+  {
+    "id": "Q2",
+    "question": "What is the specific command listed to create the 'bpes' environment with Python 3.6?",
+    "expected_answer": "conda create -n bpes python=3.6 spyder",
+    "match_type": "exact",
+    "notes": "manual seed command answer"
+  },
+  {
+    "id": "Q3",
+    "question": "According to the \"Zen of Python\", what is preferred over \"implicit\"?",
+    "expected_answer": "",
+    "match_type": "contains",
+    "notes": "TODO: fill manually"
+  },
+  {
+    "id": "Q4",
+    "question": "What are the three main advantages of using Python for scientific work listed in the introduction?",
+    "expected_answer": "",
+    "match_type": "contains",
+    "notes": "TODO: fill manually"
+  },
+  {
+    "id": "Q5",
+    "question": "Which IDE does the document recommend for this course and why?",
+    "expected_answer": "",
+    "match_type": "contains",
+    "notes": "TODO: fill manually"
+  },
+  {
+    "id": "Q6",
+    "question": "What is the difference between a list and a tuple?",
+    "expected_answer": "",
+    "match_type": "contains",
+    "notes": "TODO: fill manually"
+  },
+  {
+    "id": "Q7",
+    "question": "How do you access the last element of a list using negative indexing?",
+    "expected_answer": "",
+    "match_type": "contains",
+    "notes": "TODO: fill manually"
+  },
+  {
+    "id": "Q8",
+    "question": "What is the output of the command list(range(1, 10, 2))?",
+    "expected_answer": "",
+    "match_type": "contains",
+    "notes": "TODO: fill manually"
+  },
+  {
+    "id": "Q9",
+    "question": "How do you add a new key-value pair to an existing dictionary?",
+    "expected_answer": "",
+    "match_type": "contains",
+    "notes": "TODO: fill manually"
+  },
+  {
+    "id": "Q10",
+    "question": "What is the specific rule mentioned regarding \"commented out lines\" in finished scripts?",
+    "expected_answer": "",
+    "match_type": "contains",
+    "notes": "TODO: fill manually"
+  },
+  {
+    "id": "Q11",
+    "question": "Explain the difference between the zip() function and the enumerate() function.",
+    "expected_answer": "",
+    "match_type": "contains",
+    "notes": "TODO: fill manually"
+  },
+  {
+    "id": "Q12",
+    "question": "What does the document say about Python 2 versus Python 3?",
+    "expected_answer": "",
+    "match_type": "contains",
+    "notes": "TODO: fill manually"
+  },
+  {
+    "id": "Q13",
+    "question": "Which library is recommended for \"Complex network analysis\"?",
+    "expected_answer": "",
+    "match_type": "contains",
+    "notes": "TODO: fill manually"
+  },
+  {
+    "id": "Q14",
+    "question": "What is the syntax to define a function that takes an arbitrary number of keyword arguments?",
+    "expected_answer": "",
+    "match_type": "contains",
+    "notes": "TODO: fill manually"
+  },
+  {
+    "id": "Q15",
+    "question": "How do you format a string to insert a variable x into the sentence \"The value is [x]\"?",
+    "expected_answer": "",
+    "match_type": "contains",
+    "notes": "TODO: fill manually"
+  },
+  {
+    "id": "Q16",
+    "question": "What is the purpose of the PYTHONPATH environment variable?",
+    "expected_answer": "",
+    "match_type": "contains",
+    "notes": "TODO: fill manually"
+  },
+  {
+    "id": "Q17",
+    "question": "Which package is recommended for working with \"Multi-dimensional arrays\"?",
+    "expected_answer": "",
+    "match_type": "contains",
+    "notes": "TODO: fill manually"
+  },
+  {
+    "id": "Q18",
+    "question": "What is the result of the boolean operation True and False?",
+    "expected_answer": "",
+    "match_type": "contains",
+    "notes": "TODO: fill manually"
+  },
+  {
+    "id": "Q19",
+    "question": "How do you import only the pi constant from the math module?",
+    "expected_answer": "",
+    "match_type": "contains",
+    "notes": "TODO: fill manually"
+  },
+  {
+    "id": "Q20",
+    "question": "What is the \"Zero-based indexing\" rule in Python?",
+    "expected_answer": "",
+    "match_type": "contains",
+    "notes": "TODO: fill manually"
+  }
+]
