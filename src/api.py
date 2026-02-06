@@ -6,6 +6,10 @@ from pydantic import BaseModel, Field
 from src.eval_runner import run_eval
 from src.retrieval_service import build_index, query_index
 
+from src.index_store import load_index
+from src.embedder import Embedder
+from src.config import load_settings
+
 
 app = FastAPI(
     title="pdf-retrieval-ranker-v2x API",
@@ -32,6 +36,18 @@ class EvalRequest(BaseModel):
     top_k: int = Field(default=10, ge=0)
 
 
+@app.get("/healthz")
+def healthz() -> dict:
+    return {"ok": True}
+
+
+
+
+
+
+
+
+
 @app.post("/build-index")
 def build_index_endpoint(payload: BuildIndexRequest | None = None) -> dict:
     body = payload or BuildIndexRequest()
@@ -49,6 +65,27 @@ def build_index_endpoint(payload: BuildIndexRequest | None = None) -> dict:
         "index_chunks_path": result["index_chunks_path"],
         "index_embeddings_path": result["index_embeddings_path"],
     }
+
+
+@app.get("/readyz")
+def readyz(config_path: str = "configs/config.yaml") -> dict:
+    try:
+        chunks, emb = load_index()
+        if len(chunks) == 0 or emb.size == 0:
+            raise RuntimeError("Index is empty.")
+
+        cfg = load_settings(config_path)
+        embedder = Embedder(
+            model_name=cfg.embedding_model,
+            device=cfg.device,
+            batch_size=cfg.batch_size,
+            normalize=cfg.normalize_embeddings,
+        )
+        _ = embedder.embed_query("readyz-check")
+
+        return {"ready": True, "chunks": len(chunks)}
+    except Exception as exc:
+        return {"ready": False, "error": str(exc)}
 
 
 @app.post("/query")
