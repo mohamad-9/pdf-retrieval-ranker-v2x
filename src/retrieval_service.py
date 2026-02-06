@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import os
 from typing import Any, Dict, List
 
 from src.chunker import semantic_chunk
@@ -7,12 +8,28 @@ from src.config import load_settings
 from src.embedder import Embedder
 from src.index_store import INDEX_CHUNKS_JSON, INDEX_EMB_NPY, load_index, save_index
 from src.pdf_loader import load_pdf_pages
+from src.page_offset import detect_page_number_offset
 from src.ranker import rank_with_embeddings
 
 
 def build_index(config_path: str) -> Dict[str, Any]:
     cfg = load_settings(config_path)
-    pages = load_pdf_pages(cfg.pdf_path, page_offset=cfg.page_number_offset)
+
+    if cfg.page_number_offset is not None:
+        offset = cfg.page_number_offset
+        det = None
+    else:
+        det = detect_page_number_offset(cfg.pdf_path, max_pages=25)
+        offset = det.offset if det is not None else 0
+
+    if os.getenv("OFFSET_DEBUG") == "1":
+        print(f"[offset] using offset={offset} (configured={cfg.page_number_offset})")
+        if det:
+            print(f"[offset] samples={det.samples_used} best_count={det.best_guess_count}")
+            preview = det.candidates[:5]
+            print(f"[offset] candidates (pdf, printed, offset) -> {preview}")
+
+    pages = load_pdf_pages(cfg.pdf_path, page_offset=offset)
 
     chunks = semantic_chunk(
         pages=pages,

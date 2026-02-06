@@ -6,6 +6,7 @@ from pydantic import BaseModel, Field
 from src.eval_runner import run_eval
 from src.eval_metrics import compute_diagnostics
 from src.retrieval_service import build_index, query_index
+from src.answer_builder import build_answer
 
 from src.index_store import load_index
 from src.embedder import Embedder
@@ -41,6 +42,12 @@ class EvalSummaryRequest(BaseModel):
     eval_path: str = "outputs/eval_results.json"
 
 
+class AnswerRequest(BaseModel):
+    question: str = Field(..., min_length=1)
+    top_k: int = Field(default=5, ge=1)
+    config_path: str = "configs/config.yaml"
+
+
 @app.get("/healthz")
 def healthz() -> dict:
     return {"ok": True}
@@ -54,35 +61,26 @@ def health(config_path: str = "configs/config.yaml") -> dict:
     chunks_path = project_root / "outputs" / "index_chunks.json"
     emb_path = project_root / "outputs" / "index_embeddings.npy"
 
-    cfg = load_settings(config_path)
-
-    status = "degraded"
-    chunks_count = 0
-
     chunks_ok = chunks_path.exists()
     emb_ok = emb_path.exists()
+
+    # Default degraded; flip to ok only when both index files load
+    status = "degraded"
+    chunks_loaded = False
 
     if chunks_ok and emb_ok:
         try:
             chunks, _ = load_index()
-            chunks_count = len(chunks)
+            chunks_loaded = len(chunks) > 0
             status = "ok"
         except Exception:
-            chunks_count = 0
+            chunks_loaded = False
 
     return {
         "status": status,
-        "pdf_path": cfg.pdf_path,
-        "index_files": {
-            "chunks_json": chunks_ok,
-            "embeddings_npy": emb_ok,
-        },
-        "chunks_count": chunks_count,
-        "config": {
-            "embedding_model": cfg.embedding_model,
-            "metric": cfg.metric,
-            "hybrid_enabled": cfg.hybrid_enabled,
-        },
+        "index_ready": bool(chunks_ok and emb_ok and chunks_loaded),
+        "chunks_loaded": chunks_loaded,
+        "embeddings_loaded": emb_ok,
     }
 
 
@@ -181,3 +179,29 @@ def eval_summary_endpoint(payload: EvalSummaryRequest | None = None) -> dict:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
     return {"diagnostics": diagnostics}
+
+
+@app.post("/answer")
+def answer_endpoint(payload: AnswerRequest) -> dict:
+    try:
+        retrieval = query_index(
+            config_path=payload.config_path,
+            question=payload.question,
+            top_k=payload.top_k,
+            show_full_first_n=0,
+        )
+    except FileNotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    top_results = retrieval.get("top_results", [])
+    built = build_answer(payload.question, top_results, max_citations=2)
+
+    return {
+        "question": payload.question,
+        "answer": built["answer"],
+        "citations": built["citations"],
+        "confidence": built["confidence"],
+        "top_k": payload.top_k,
+    }

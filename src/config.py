@@ -6,7 +6,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Dict
+from typing import Any, Dict, Optional
 
 import yaml
 
@@ -15,7 +15,7 @@ import yaml
 class Settings:
     # data
     pdf_path: str = "data/latest.pdf"
-    page_number_offset: int = 0
+    page_number_offset: Optional[int] = None
 
     # embeddings
     embedding_model: str = "all-MiniLM-L6-v2"
@@ -53,7 +53,9 @@ def load_settings(config_path: str = "configs/config.yaml") -> Settings:
 
     return Settings(
         pdf_path=data.get("pdf_path", "data/latest.pdf"),
-        page_number_offset=int(data.get("page_number_offset", 0)),
+        page_number_offset=(
+            None if data.get("page_number_offset", None) is None else int(data.get("page_number_offset"))
+        ),
 
         embedding_model=emb.get("model_name", "all-MiniLM-L6-v2"),
         normalize_embeddings=bool(emb.get("normalize_embeddings", True)),

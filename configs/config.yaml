@@ -4,7 +4,7 @@ project:
 
 data:
   pdf_path: "data/latest.pdf"
-  page_number_offset: -4   # printed_page = pdf_page + offset (adjust if needed)
+  page_number_offset: null   # printed_page = pdf_page + offset (adjust if needed)
 
 
 chunking:
