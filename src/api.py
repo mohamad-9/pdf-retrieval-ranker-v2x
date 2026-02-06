@@ -46,6 +46,46 @@ def healthz() -> dict:
     return {"ok": True}
 
 
+@app.get("/health")
+def health(config_path: str = "configs/config.yaml") -> dict:
+    from pathlib import Path
+
+    project_root = Path(__file__).resolve().parents[1]
+    chunks_path = project_root / "outputs" / "index_chunks.json"
+    emb_path = project_root / "outputs" / "index_embeddings.npy"
+
+    cfg = load_settings(config_path)
+
+    status = "degraded"
+    chunks_count = 0
+
+    chunks_ok = chunks_path.exists()
+    emb_ok = emb_path.exists()
+
+    if chunks_ok and emb_ok:
+        try:
+            chunks, _ = load_index()
+            chunks_count = len(chunks)
+            status = "ok"
+        except Exception:
+            chunks_count = 0
+
+    return {
+        "status": status,
+        "pdf_path": cfg.pdf_path,
+        "index_files": {
+            "chunks_json": chunks_ok,
+            "embeddings_npy": emb_ok,
+        },
+        "chunks_count": chunks_count,
+        "config": {
+            "embedding_model": cfg.embedding_model,
+            "metric": cfg.metric,
+            "hybrid_enabled": cfg.hybrid_enabled,
+        },
+    }
+
+
 
 
 
