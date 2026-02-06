@@ -4,6 +4,7 @@ from fastapi import FastAPI, HTTPException
 from pydantic import BaseModel, Field
 
 from src.eval_runner import run_eval
+from src.eval_metrics import compute_diagnostics
 from src.retrieval_service import build_index, query_index
 
 from src.index_store import load_index
@@ -34,6 +35,10 @@ class EvalRequest(BaseModel):
     questions_path: str = "data/questions.json"
     out_path: str = "outputs/eval_results.json"
     top_k: int = Field(default=10, ge=0)
+
+
+class EvalSummaryRequest(BaseModel):
+    eval_path: str = "outputs/eval_results.json"
 
 
 @app.get("/healthz")
@@ -123,3 +128,16 @@ def eval_endpoint(payload: EvalRequest | None = None) -> dict:
         "total_questions": len(eval_payload.get("results", [])),
         "output_path": body.out_path,
     }
+
+
+@app.post("/eval/summary")
+def eval_summary_endpoint(payload: EvalSummaryRequest | None = None) -> dict:
+    body = payload or EvalSummaryRequest()
+    try:
+        diagnostics = compute_diagnostics(body.eval_path)
+    except FileNotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    return {"diagnostics": diagnostics}

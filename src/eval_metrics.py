@@ -120,6 +120,26 @@ def _diagnostics(results: List[Dict[str, Any]]) -> Dict[str, Any]:
     }
 
 
+def compute_diagnostics(eval_path: str = "outputs/eval_results.json") -> Dict[str, Any]:
+    """
+    Deterministic diagnostics reader used by CLI and API.
+
+    - Returns a dictionary of summary metrics.
+    - Raises FileNotFoundError if the eval file is missing.
+    - Raises ValueError if the structure is invalid.
+    """
+    path = Path(eval_path)
+    if not path.exists():
+        raise FileNotFoundError(f"Eval file not found: {eval_path}")
+
+    payload = _load_json(eval_path)
+    results = payload.get("results", [])
+    if not isinstance(results, list):
+        raise ValueError("eval_results.json missing 'results' list")
+
+    return _diagnostics(results)
+
+
 def main() -> None:
     ap = argparse.ArgumentParser(description="Summarize retrieval eval_results.json")
     ap.add_argument("--eval", required=True, help="Path to outputs/eval_results.json")
