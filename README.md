@@ -9,3 +9,24 @@ Given a fixed PDF in `data/latest.pdf`, rank ALL chunks for any user question us
 ```bash
 source .venv/bin/activate
 python -m src.main --hello
+```
+
+## Answer Usage
+Run FastAPI and call `/answer`:
+```bash
+source .venv/bin/activate
+uvicorn src.api:app --reload
+curl -s -X POST "http://127.0.0.1:8000/answer" \
+  -H "Content-Type: application/json" \
+  -d '{"question":"Who published the first version of Python and in what year?","top_k":5}' | python -m json.tool
+```
+
+Run offline suggestion generation (no FastAPI server):
+```bash
+source .venv/bin/activate
+python -m src.make_answer_suggestions \
+  --config configs/config.yaml \
+  --questions data/questions.json \
+  --out outputs/answer_suggestions.json \
+  --top-k 5
+```

@@ -6,7 +6,7 @@ from pydantic import BaseModel, Field
 from src.eval_runner import run_eval
 from src.eval_metrics import compute_diagnostics
 from src.retrieval_service import build_index, query_index
-from src.answer_builder import build_answer
+from src.answer_service import answer_question
 
 from src.index_store import load_index
 from src.embedder import Embedder
@@ -184,24 +184,12 @@ def eval_summary_endpoint(payload: EvalSummaryRequest | None = None) -> dict:
 @app.post("/answer")
 def answer_endpoint(payload: AnswerRequest) -> dict:
     try:
-        retrieval = query_index(
+        return answer_question(
             config_path=payload.config_path,
             question=payload.question,
             top_k=payload.top_k,
-            show_full_first_n=0,
         )
     except FileNotFoundError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
-
-    top_results = retrieval.get("top_results", [])
-    built = build_answer(payload.question, top_results, max_citations=2)
-
-    return {
-        "question": payload.question,
-        "answer": built["answer"],
-        "citations": built["citations"],
-        "confidence": built["confidence"],
-        "top_k": payload.top_k,
-    }
