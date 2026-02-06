@@ -275,4 +275,36 @@ def rank_with_embeddings(
                 f"front={front_penalties[idx]:.2f}",
                 f"score={scores[idx]:.4f}",
             )
+
+    if os.getenv("RANK_DEBUG_OFFSET") == "1":
+        _debug_print_page_one_locator(chunks)
     return ranked
+
+
+def _debug_print_page_one_locator(chunks: List[Chunk]) -> None:
+    """
+    Helper: find candidate chunk for printed page 1 after 'Must Have Python Basics'.
+    Prints pdf_page, printed_page (with current offset), and a short snippet.
+    """
+    target = "must have python basics"
+    best_chunk: Chunk | None = None
+    best_score = -1
+    for c in chunks:
+        text_lower = c.text.lower()
+        if target not in text_lower:
+            continue
+        lines = [ln.strip() for ln in c.text.splitlines() if ln.strip()]
+        has_line_one = any(ln == "1" for ln in lines)
+        score = 1 + int(has_line_one)
+        if score > best_score:
+            best_score = score
+            best_chunk = c
+
+    if best_chunk:
+        snippet = best_chunk.text[:120].replace("\n", " ")
+        print(
+            "DEBUG page_offset probe:",
+            f"pdf_page={best_chunk.page_number}",
+            f"printed_page={best_chunk.printed_page}",
+            f"snippet='{snippet}...'",
+        )
